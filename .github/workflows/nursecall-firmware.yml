@@ -102,8 +102,9 @@ jobs:
         if: always()
         run: |
           set +e +o pipefail
-          img=$(find "$GITHUB_WORKSPACE/output" ~/output -type d -name images 2>/dev/null | head -1)
-          [ -n "$img" ] || exit 0
+          bin=$(find "$GITHUB_WORKSPACE/output" ~/output -path '*/images/*' -name "thingino-${CAMERA}*.bin" 2>/dev/null | head -1)
+          [ -n "$bin" ] || exit 0
+          img=$(dirname "$bin")
           ls -la "$img"
           tgt="$img/../target"
           for f in usr/sbin/sip_call usr/bin/aec3d usr/sbin/aec3d usr/sbin/nc-btnscan usr/sbin/nursecall-run \
