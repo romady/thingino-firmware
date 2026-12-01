@@ -1,0 +1,25 @@
+#!/bin/sh
+CONF=/etc/nursecall.conf
+
+while :; do
+	SIP_SERVER='' SIP_USER='' SIP_PASS='' SIP_DIAL='' CODEC='g722'
+	SPK_GAIN=28 SPK_VOL=60 MIC_VOL=70 MIC_GAIN=25 AEC_MODE=2 NS_LEVEL=1
+	# shellcheck source=/dev/null
+	[ -r "$CONF" ] && . "$CONF"
+
+	if [ -z "$SIP_SERVER" ] || [ -z "$SIP_USER" ] || [ -z "$SIP_DIAL" ]; then
+		printf 'registered=0\ncall=unconfigured\n' >/run/sip_call.state
+		sleep 10
+		continue
+	fi
+
+	g722=1
+	[ "$CODEC" = "pcmu" ] && g722=0
+
+	/usr/bin/sip_call -b \
+		-s "$SIP_SERVER" -u "$SIP_USER" -p "$SIP_PASS" -d "$SIP_DIAL" \
+		-G "$SPK_GAIN" -V "$SPK_VOL" -i "$MIC_VOL" -I "$MIC_GAIN" \
+		-M "$AEC_MODE" -W "$NS_LEVEL" -C "$g722" -J /usr/bin/aec3d 2>&1 |
+		logger -t sip_call
+	sleep 3
+done

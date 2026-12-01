@@ -1,0 +1,25 @@
+config BR2_PACKAGE_ROMTECH_NURSECALL
+	bool "romtech-nursecall"
+	depends on BR2_TOOLCHAIN_HAS_THREADS
+	depends on BR2_THINGINO_AUDIO
+	select BR2_PACKAGE_INGENIC_LIB
+	select BR2_PACKAGE_INGENIC_LIB_LIBIMP if !BR2_PACKAGE_OPENIMP
+	select BR2_PACKAGE_INGENIC_LIB_LIBALOG if !BR2_PACKAGE_INGENIC_SYSTEM_LIBS_NEO_LIBALOG
+	select BR2_PACKAGE_INGENIC_LIB_LIBSYSUTILS if !BR2_PACKAGE_INGENIC_SYSTEM_LIBS_NEO_LIBSYSUTILS
+	select BR2_PACKAGE_INGENIC_LIB_AUDIOPROCESS if !BR2_PACKAGE_LIBAUDIOPROCESS_NEO
+	select BR2_PACKAGE_INGENIC_UCLIBC if BR2_TOOLCHAIN_USES_UCLIBC
+	help
+	  Romtech NurseCall SIP intercom: sip_call (direct IMP audio,
+	  G.722, echo cancellation), the AEC3 helper, a small web UI,
+	  and a Wi-Fi watchdog that falls back to the setup AP.
+
+if BR2_PACKAGE_ROMTECH_NURSECALL
+
+config BR2_PACKAGE_ROMTECH_NURSECALL_AP_PSK
+	string "Setup AP password"
+	default "nursecall123"
+	help
+	  WPA2 password of the NurseCall-XXXX setup access point.
+	  Leave empty for an open access point.
+
+endif

@@ -1,0 +1,596 @@
+/*
+ * audio_imp.c — direct Ingenic IMP audio for sip_call (no prudynt).
+ *
+ * Included from sip_call.c when built with -DUSE_IMP (uClibc toolchain).
+ *
+ *   mic : AI dev (default 1) ch 0, 8 kHz mono, 160 samples / 20 ms frame
+ *   spk : AO dev 0 ch 0, 8 kHz mono — RTP frames go straight to AO_SendFrame
+ *   AEC : IMP_AI_EnableAecRefFrame gives, for every mic frame, the speaker
+ *         samples that were playing at that moment (hardware loopback).
+ *         speexdsp cancels that reference out of the mic, then its
+ *         preprocessor removes residual echo + noise with tunable strength.
+ *
+ * libimp is dlopen()ed at runtime, so nothing from the Ingenic SDK is needed
+ * at build time. prudynt must NOT be running (it owns the audio devices).
+ */
+
+#include <dlfcn.h>
+#include <speex/speex_echo.h>
+#include <speex/speex_preprocess.h>
+#include <speex/speex_resampler.h>
+#include <math.h>
+
+/* ---- WebRTC legacy AEC + NS (C, float) ---- */
+typedef struct { int16_t nlpMode, skewMode, metricsMode; int delay_logging; } AecConfig;
+void   *WebRtcAec_Create(void);
+int32_t WebRtcAec_Init(void *, int32_t sampFreq, int32_t scSampFreq);
+int32_t WebRtcAec_BufferFarend(void *, const float *farend, size_t n);
+int32_t WebRtcAec_Process(void *, const float *const *nearend, size_t num_bands,
+                          float *const *out, size_t n, int16_t msInSndCardBuf, int32_t skew);
+int     WebRtcAec_set_config(void *, AecConfig);
+int     WebRtcAec_get_echo_status(void *, int *status);
+int32_t WebRtcAec_get_error_code(void *);
+struct AecCore *WebRtcAec_aec_core(void *);
+void    WebRtcAec_enable_delay_agnostic(struct AecCore *, int);
+void    WebRtcAec_enable_extended_filter(struct AecCore *, int);
+extern float WebRtcAec_nlp_floor;   /* Romtech patch in aec_core.c */
+typedef struct NsHandleT NsHandle;
+NsHandle *WebRtcNs_Create(void);
+int     WebRtcNs_Init(NsHandle *, uint32_t fs);
+int     WebRtcNs_set_policy(NsHandle *, int mode);
+void    WebRtcNs_Analyze(NsHandle *, const float *spframe);
+void    WebRtcNs_Process(NsHandle *, const float *const *spframe, size_t num_bands, float *const *outframe);
+
+#define IMP_FRM_MAX 320               /* samples per 20 ms frame at 16 kHz */
+#define RTP_FRM     160               /* samples per 20 ms frame at 8 kHz (RTP) */
+
+/* ---- Minimal IMP audio ABI (from Ingenic imp_audio.h) ---- */
+typedef struct {
+    int samplerate;   /* Hz */
+    int bitwidth;     /* 16 */
+    int soundmode;    /* 1 = mono */
+    int frmNum;       /* frames in driver buffer */
+    int numPerFrm;    /* samples per frame */
+    int chnCnt;       /* 1 */
+} imp_io_attr_t;
+
+typedef struct {
+    int       bitwidth;
+    int       soundmode;
+    uint32_t *virAddr;
+    uint32_t  phyAddr;
+    int64_t   timeStamp;
+    int       seq;
+    int       len;        /* bytes */
+} imp_frame_t;
+
+typedef struct { int usrFrmDepth; int rev; } imp_ichn_param_t;
+typedef struct { int chnTotalNum; int chnFreeNum; int chnBusyNum; } imp_ochn_state_t;
+
+enum { IMP_BLOCK = 0, IMP_NOBLOCK = 1 };
+
+/* ---- function pointers resolved from libimp.so ---- */
+static int (*AI_SetPubAttr)(int, imp_io_attr_t *);
+static int (*AI_Enable)(int);
+static int (*AI_SetChnParam)(int, int, imp_ichn_param_t *);
+static int (*AI_EnableChn)(int, int);
+static int (*AI_SetVol)(int, int, int);
+static int (*AI_SetGain)(int, int, int);
+static int (*AI_PollingFrame)(int, int, unsigned int);
+static int (*AI_GetFrame)(int, int, imp_frame_t *, int);
+static int (*AI_GetFrameAndRef)(int, int, imp_frame_t *, imp_frame_t *, int);
+static int (*AI_ReleaseFrame)(int, int, imp_frame_t *);
+static int (*AI_EnableAecRefFrame)(int, int, int, int);
+static int (*AO_SetPubAttr)(int, imp_io_attr_t *);
+static int (*AO_Enable)(int);
+static int (*AO_EnableChn)(int, int);
+static int (*AO_SetVol)(int, int, int);
+static int (*AO_SetGain)(int, int, int);
+static int (*AO_SendFrame)(int, int, imp_frame_t *, int);
+static int (*AO_QueryChnStat)(int, int, imp_ochn_state_t *);
+static int (*AO_FlushChnBuf)(int, int);
+static int (*SYS_Init)(void);
+static int g_sys_init = 0;        /* -S  call IMP_System_Init first */
+
+/* ---- tunables (set from command line) ---- */
+static int g_ai_dev      = 1;     /* -A  mic device (prudynt uses 1) */
+static int g_mic_vol     = 70;    /* -i  AI volume  [-30..120] */
+static int g_mic_gain    = 25;    /* -I  AI gain    [0..31]   */
+static int g_ec_tail     = 1024;  /* -T  echo tail in samples (1024 = 128 ms) */
+static int g_ec_supp     = -40;   /* -e  residual echo suppression, dB (far-end only) */
+static int g_ec_supp_act = -15;   /* -E  residual echo suppression, dB (double-talk) */
+static int g_ns          = -15;   /* -n  noise suppression, dB (0 = off) */
+static int g_ao_maxq     = 3;     /* -q  max frames queued in AO (latency cap, 20 ms each) */
+static int g_dev_rate    = 16000; /* -r  hardware rate for AI/AO (prudynt uses 16000) */
+static int g_ao_frmnum   = 4;     /* -F  AO driver buffer depth (frames); AO only starts once full */
+static int g_frm;                 /* hardware samples per 20 ms frame */
+static SpeexResamplerState *g_up, *g_down;   /* 8k->dev (spk), dev->8k (mic) */
+static volatile int g_ao_busy = -1;
+static int g_ref_delay_ms = 0;    /* -Y  delay reference by N ms before AEC (<0: delay mic) */
+static int g_aec_engine   = 1;    /* -X  1 = WebRTC AEC (default), 0 = speex */
+static int g_nlp          = 1;    /* -N  WebRTC NLP: 0 conservative, 1 moderate, 2 aggressive */
+static int g_nlp_floor    = 25;   /* -Z  NLP gain floor, %: higher = more near-end in double talk */
+static int g_ydly_set     = 0;    /* -Y given on command line */
+static int g_sndcard_ms   = 10;   /* -K  delay hint passed to WebRTC AEC (ms) */
+static int g_wns          = 2;    /* -W  WebRTC NS: -1 off, 0 mild .. 3 very aggressive */
+static void     *g_waec;
+static const char *g_aec3_path = "/tmp/aec3d";   /* -J  path of the AEC3 helper */
+static int g_aec3_mode = 1;                      /* -M  AEC3 tuning preset 0..2 */
+static int g_aec3_in = -1, g_aec3_out = -1;      /* pipes to/from helper */
+static pid_t g_aec3_pid = -1;
+
+/* Start the AEC3 helper (static glibc C++ program) with pipes on stdin/stdout. */
+static int aec3_start(void) {
+    int to_child[2], from_child[2];
+    if (pipe(to_child) < 0 || pipe(from_child) < 0) return -1;
+    signal(SIGPIPE, SIG_IGN);
+    pid_t pid = fork();
+    if (pid < 0) return -1;
+    if (pid == 0) {
+        dup2(to_child[0], 0);
+        dup2(from_child[1], 1);
+        close(to_child[0]); close(to_child[1]); close(from_child[0]); close(from_child[1]);
+        char ns[8], rate[8], mode[8];
+        snprintf(ns, sizeof(ns), "%d", g_wns);
+        snprintf(rate, sizeof(rate), "%d", g_dev_rate);
+        snprintf(mode, sizeof(mode), "%d", g_aec3_mode);
+        execl(g_aec3_path, "aec3d", "-m", mode, "-n", ns, "-r", rate, "-s", g_verbose ? "1" : "0", (char *)NULL);
+        _exit(127);
+    }
+    close(to_child[0]); close(from_child[1]);
+    g_aec3_in = to_child[1];
+    g_aec3_out = from_child[0];
+    g_aec3_pid = pid;
+    return 0;
+}
+
+static int full_write(int fd, const void *b, size_t n) {
+    const uint8_t *p = b;
+    while (n) { ssize_t w = write(fd, p, n); if (w <= 0) return -1; p += w; n -= w; }
+    return 0;
+}
+static int full_read(int fd, void *b, size_t n) {
+    uint8_t *p = b;
+    while (n) { ssize_t r = read(fd, p, n); if (r <= 0) return -1; p += r; n -= r; }
+    return 0;
+}
+static NsHandle *g_wns_h;
+
+/* ---- echo delay estimator (envelope cross-correlation, 1 ms bins) ---- */
+#define ENV_N    1000             /* 1 s history */
+#define LAG_MIN  (-100)           /* ms */
+#define LAG_MAX  400              /* ms */
+static int32_t env_mic[ENV_N], env_ref[ENV_N];
+static int env_pos;
+
+static void env_push(const int16_t *mic, const int16_t *ref, int n, int per_ms) {
+    for (int i = 0; i + per_ms <= n; i += per_ms) {
+        int32_t a = 0, b = 0;
+        for (int k = 0; k < per_ms; k++) {
+            a += mic[i + k] < 0 ? -mic[i + k] : mic[i + k];
+            b += ref[i + k] < 0 ? -ref[i + k] : ref[i + k];
+        }
+        env_mic[env_pos] = a / per_ms;
+        env_ref[env_pos] = b / per_ms;
+        env_pos = (env_pos + 1) % ENV_N;
+    }
+}
+
+/* returns best lag in ms (echo in mic comes `lag` ms after ref), score 0..100 */
+static int env_estimate(int *score) {
+    int64_t mr = 0, mm = 0;
+    for (int i = 0; i < ENV_N; i++) { mr += env_ref[i]; mm += env_mic[i]; }
+    mr /= ENV_N; mm /= ENV_N;
+    int64_t er = 0, em = 0;
+    for (int i = 0; i < ENV_N; i++) {
+        int64_t r = env_ref[i] - mr, m = env_mic[i] - mm;
+        er += r * r; em += m * m;
+    }
+    *score = 0;
+    if (er == 0 || em == 0) return 0;
+    int best = 0; double bestc = -1e30;
+    for (int lag = LAG_MIN; lag <= LAG_MAX; lag++) {
+        int64_t c = 0;
+        for (int i = 0; i < ENV_N; i++) {
+            int j = i + lag;
+            if (j < 0 || j >= ENV_N) continue;
+            int ri = (env_pos + i) % ENV_N, mj = (env_pos + j) % ENV_N;
+            c += (int64_t)(env_ref[ri] - mr) * (env_mic[mj] - mm);
+        }
+        if ((double)c > bestc) { bestc = (double)c; best = lag; }
+    }
+    /* normalised correlation, approx */
+    double norm = 1.0;
+    { double x = (double)er * (double)em; double r = x; for (int k = 0; k < 30; k++) r = 0.5 * (r + x / r); norm = r; }
+    int sc = (int)(100.0 * bestc / norm);
+    *score = sc < 0 ? 0 : sc;
+    return best;
+}
+
+/* simple delay line for ref or mic */
+#define DLY_MAX (16000 / 2)       /* up to 500 ms at 16 kHz */
+static int16_t dly_buf[DLY_MAX];
+static int dly_pos;
+static void delay_line(int16_t *x, int n, int dsamp) {
+    if (dsamp <= 0) return;
+    if (dsamp > DLY_MAX - 1) dsamp = DLY_MAX - 1;
+    for (int i = 0; i < n; i++) {
+        int rd = (dly_pos - dsamp + DLY_MAX) % DLY_MAX;
+        int16_t v = dly_buf[rd];
+        dly_buf[dly_pos] = x[i];
+        dly_pos = (dly_pos + 1) % DLY_MAX;
+        x[i] = v;
+    }
+}
+
+static SpeexEchoState       *g_echo;
+static SpeexPreprocessState *g_pp;
+static int g_have_ref;
+
+#define IMP_SYM(var, name) do { \
+        *(void **)&var = dlsym(h, name); \
+        if (!var && required) { printf("[IMP] missing symbol %s\n", name); return -1; } \
+    } while (0)
+
+static int imp_load(void) {
+    /* Ingenic libs don't list all their dependencies (missing DT_NEEDED):
+       load everything prudynt loads, globally, before libimp. Otherwise
+       weak references inside libimp stay NULL and it jumps to address 0. */
+    static const char *pre[] = {
+        "libgcc_s.so.1", "libatomic.so.1", "libstdc++.so.6", "libuclibcshim.so",
+        "libalog.so", "libsysutils.so", "libaudioProcess.so", NULL
+    };
+    for (int i = 0; pre[i]; i++) {
+        void *ph = dlopen(pre[i], RTLD_NOW | RTLD_GLOBAL);
+        printf("[IMP] preload %-20s %s\n", pre[i], ph ? "ok" : dlerror());
+    }
+    void *h = dlopen("libimp.so", RTLD_NOW | RTLD_GLOBAL);
+    printf("[IMP] load libimp.so          %s\n", h ? "ok" : "FAILED");
+    if (!h) { printf("[IMP] dlopen libimp.so: %s\n", dlerror()); return -1; }
+
+    int required = 1;
+    IMP_SYM(AI_SetPubAttr,  "IMP_AI_SetPubAttr");
+    IMP_SYM(AI_Enable,      "IMP_AI_Enable");
+    IMP_SYM(AI_SetChnParam, "IMP_AI_SetChnParam");
+    IMP_SYM(AI_EnableChn,   "IMP_AI_EnableChn");
+    IMP_SYM(AI_SetVol,      "IMP_AI_SetVol");
+    IMP_SYM(AI_SetGain,     "IMP_AI_SetGain");
+    IMP_SYM(AI_PollingFrame,"IMP_AI_PollingFrame");
+    IMP_SYM(AI_GetFrame,    "IMP_AI_GetFrame");
+    IMP_SYM(AI_ReleaseFrame,"IMP_AI_ReleaseFrame");
+    IMP_SYM(AO_SetPubAttr,  "IMP_AO_SetPubAttr");
+    IMP_SYM(AO_Enable,      "IMP_AO_Enable");
+    IMP_SYM(AO_EnableChn,   "IMP_AO_EnableChn");
+    IMP_SYM(AO_SetVol,      "IMP_AO_SetVol");
+    IMP_SYM(AO_SetGain,     "IMP_AO_SetGain");
+    IMP_SYM(AO_SendFrame,   "IMP_AO_SendFrame");
+    required = 0;
+    IMP_SYM(AI_GetFrameAndRef,    "IMP_AI_GetFrameAndRef");
+    IMP_SYM(AI_EnableAecRefFrame, "IMP_AI_EnableAecRefFrame");
+    IMP_SYM(AO_QueryChnStat,      "IMP_AO_QueryChnStat");
+    IMP_SYM(AO_FlushChnBuf,       "IMP_AO_FlushChnBuf");
+    IMP_SYM(SYS_Init,             "IMP_System_Init");
+    return 0;
+}
+
+/* Open AO + AI once at program start; they stay up for the whole run. */
+static int imp_audio_init(void) {
+    if (imp_load() < 0) return -1;
+
+    if (g_dev_rate != 8000 && g_dev_rate != 16000) g_dev_rate = 16000;
+    if (g_offer_g722 && g_dev_rate != 16000) {
+        printf("[IMP] G.722 needs 16 kHz hardware rate, switching -r to 16000\n");
+        g_dev_rate = 16000;
+    }
+    g_g722e = g722_encoder_new(64000, 0);
+    g_g722d = g722_decoder_new(64000, 0);
+    g_frm = g_dev_rate / 50;
+    imp_io_attr_t ao = { g_dev_rate, 16, 1, g_ao_frmnum, g_frm, 1 };
+    int rc;
+#define IMPSTEP(x) (printf("[IMP] %-28s", #x), fflush(stdout), rc = (x), printf(" rc=%d\n", rc), rc)
+    if (g_sys_init && SYS_Init) (void)IMPSTEP(SYS_Init());
+    if (IMPSTEP(AO_SetPubAttr(0, &ao)) || IMPSTEP(AO_Enable(0)) || IMPSTEP(AO_EnableChn(0, 0))) {
+        printf("[IMP] AO init failed (rc=%d) — is prudynt still running?\n", rc);
+        return -1;
+    }
+    (void)IMPSTEP(AO_SetVol(0, 0, g_spk_vol));
+    (void)IMPSTEP(AO_SetGain(0, 0, g_spk_gain));
+
+    imp_io_attr_t ai = { g_dev_rate, 16, 1, 20, g_frm, 1 };
+    imp_ichn_param_t cp = { 20, 0 };
+    if (IMPSTEP(AI_SetPubAttr(g_ai_dev, &ai)) || IMPSTEP(AI_Enable(g_ai_dev)) ||
+        IMPSTEP(AI_SetChnParam(g_ai_dev, 0, &cp)) || IMPSTEP(AI_EnableChn(g_ai_dev, 0))) {
+        printf("[IMP] AI dev %d init failed (rc=%d) — is prudynt still running?\n", g_ai_dev, rc);
+        return -1;
+    }
+    (void)IMPSTEP(AI_SetVol(g_ai_dev, 0, g_mic_vol));
+    (void)IMPSTEP(AI_SetGain(g_ai_dev, 0, g_mic_gain));
+
+    g_have_ref = 0;
+    if (AI_EnableAecRefFrame && AI_GetFrameAndRef) {
+        (void)IMPSTEP(AI_EnableAecRefFrame(g_ai_dev, 0, 0, 0));
+        g_have_ref = (rc == 0);
+        printf("[IMP] AEC reference frames: %s (rc=%d)\n", g_have_ref ? "ON" : "FAILED", rc);
+    } else {
+        printf("[IMP] AEC reference not available in this libimp — echo cancel disabled\n");
+    }
+
+    int rate = g_dev_rate;
+    int tail = g_ec_tail * (rate / 8000);          /* -T is given in 8 kHz samples */
+    g_echo = speex_echo_state_init(g_frm, tail);
+    speex_echo_ctl(g_echo, SPEEX_ECHO_SET_SAMPLING_RATE, &rate);
+    g_pp = speex_preprocess_state_init(g_frm, rate);
+    if (g_aec_engine == 3) {
+        if (access(g_aec3_path, X_OK) != 0) {
+            printf("[AEC3] helper %s not found/executable — falling back to legacy WebRTC AEC\n", g_aec3_path);
+            g_aec_engine = 1; g_ref_delay_ms = -40; g_wns = 2;
+        } else if (aec3_start() < 0) {
+            printf("[AEC3] could not start helper — falling back to legacy WebRTC AEC\n");
+            g_aec_engine = 1; g_ref_delay_ms = -40; g_wns = 2;
+        } else {
+            printf("[AEC3] helper started (pid %d): %s\n", (int)g_aec3_pid, g_aec3_path);
+        }
+    }
+    if (g_aec_engine == 1) {
+        /* legacy WebRTC AEC needs the far end to lead the mic; the IMP
+           reference is sample-aligned, so delay the mic by 40 ms */
+        if (!g_ydly_set) g_ref_delay_ms = -40;
+        WebRtcAec_nlp_floor = g_nlp_floor / 100.0f;
+        g_waec = WebRtcAec_Create();
+        int r1 = g_waec ? WebRtcAec_Init(g_waec, rate, rate) : -1;
+        if (r1 == 0) {
+            AecConfig cfg = { (int16_t)g_nlp, 0, 0, 0 };
+            WebRtcAec_set_config(g_waec, cfg);
+            WebRtcAec_enable_delay_agnostic(WebRtcAec_aec_core(g_waec), 1);
+            WebRtcAec_enable_extended_filter(WebRtcAec_aec_core(g_waec), 1);
+        }
+        printf("[AEC] WebRTC AEC init rc=%d (NLP %d, floor %d%%, mic delay %d ms, delay-agnostic, extended filter)\n",
+               r1, g_nlp, g_nlp_floor, -g_ref_delay_ms);
+        if (r1 != 0) g_aec_engine = 0;
+        if (g_wns >= 0) {
+            g_wns_h = WebRtcNs_Create();
+            int r2 = g_wns_h ? WebRtcNs_Init(g_wns_h, rate) : -1;
+            if (r2 == 0) WebRtcNs_set_policy(g_wns_h, g_wns);
+            else g_wns_h = NULL;
+            printf("[AEC] WebRTC NS init rc=%d (mode %d)\n", r2, g_wns);
+        }
+    }
+    /* float ABI self-test: wrong numbers here = soft/hard-float mismatch */
+    {
+        volatile float a = 1.0f, b = 2.0f;
+        printf("[FPU] expf(1)=%.4f sqrtf(2)=%.4f powf(2,10)=%.1f (expect 2.7183 1.4142 1024.0)\n",
+               (double)expf(a), (double)sqrtf(b), (double)powf(b, 10.0f));
+    }
+    if (rate != 8000) {
+        int err;
+        g_up   = speex_resampler_init(1, 8000, rate, 5, &err);
+        g_down = speex_resampler_init(1, rate, 8000, 5, &err);
+    }
+    speex_preprocess_ctl(g_pp, SPEEX_PREPROCESS_SET_ECHO_STATE, g_echo);
+    int on = 1, off = 0;
+    speex_preprocess_ctl(g_pp, SPEEX_PREPROCESS_SET_DENOISE, g_ns ? &on : &off);
+    if (g_ns) speex_preprocess_ctl(g_pp, SPEEX_PREPROCESS_SET_NOISE_SUPPRESS, &g_ns);
+    speex_preprocess_ctl(g_pp, SPEEX_PREPROCESS_SET_ECHO_SUPPRESS, &g_ec_supp);
+    speex_preprocess_ctl(g_pp, SPEEX_PREPROCESS_SET_ECHO_SUPPRESS_ACTIVE, &g_ec_supp_act);
+
+    printf("[IMP] Audio up @ %d Hz: mic dev %d vol %d gain %d | spk vol %d gain %d | "
+           "AEC tail %d ms supp %d/%d dB, NS %d dB\n",
+           g_dev_rate, g_ai_dev, g_mic_vol, g_mic_gain, g_spk_vol, g_spk_gain,
+           g_ec_tail / 8, g_ec_supp, g_ec_supp_act, g_ns);
+    return 0;
+}
+
+static int audio_open(sip_state_t *s) {
+    speex_echo_state_reset(g_echo);
+    if (g_aec_engine == 1 && g_waec) {
+        WebRtcAec_Init(g_waec, g_dev_rate, g_dev_rate);
+        AecConfig cfg = { (int16_t)g_nlp, 0, 0, 0 };
+        WebRtcAec_set_config(g_waec, cfg);
+        WebRtcAec_enable_delay_agnostic(WebRtcAec_aec_core(g_waec), 1);
+        WebRtcAec_enable_extended_filter(WebRtcAec_aec_core(g_waec), 1);
+        if (g_wns_h) { WebRtcNs_Init(g_wns_h, g_dev_rate); WebRtcNs_set_policy(g_wns_h, g_wns); }
+    }
+    if (g_up)   speex_resampler_reset_mem(g_up);
+    if (g_down) speex_resampler_reset_mem(g_down);
+    if (AO_FlushChnBuf) AO_FlushChnBuf(0, 0);
+    if (g_g722e) { g722_encoder_destroy(g_g722e); g_g722e = g722_encoder_new(64000, 0); }
+    if (g_g722d) { g722_decoder_destroy(g_g722d); g_g722d = g722_decoder_new(64000, 0); }
+    s->spk_active = 1;
+    s->spk_loud_until = 0;
+    printf("[AUDIO] IMP direct audio, full-duplex, %s AEC %s, codec %s\n",
+           g_aec_engine == 3 ? "WebRTC AEC3" : g_aec_engine == 1 ? "WebRTC" : "speex",
+           g_have_ref ? "active" : "OFF (no reference)",
+           s->codec == 9 ? "G.722" : "PCMU");
+    return 0;
+}
+
+static void audio_close(sip_state_t *s) {
+    s->spk_active = 0;   /* threads stop on in_call = 0; devices stay open */
+}
+
+static inline int peak16(const int16_t *b, int n) {
+    int p = 0;
+    for (int i = 0; i < n; i++) { int v = b[i] < 0 ? -b[i] : b[i]; if (v > p) p = v; }
+    return p;
+}
+
+/* ---- mic: AI frame (+ speaker reference) -> AEC -> 8 kHz -> RTP ---- */
+static void *mic_thread(void *arg) {
+    sip_state_t *s = (sip_state_t *)arg;
+    int16_t mic[IMP_FRM_MAX], ref[IMP_FRM_MAX], out[IMP_FRM_MAX], tx[RTP_FRM * 2];
+    int pk_mic = 0, pk_ref = 0, pk_out = 0, cnt = 0;
+
+    printf("[MIC] Thread started (IMP AI dev %d, %d Hz, AEC %s, ref delay %d ms)\n",
+           g_ai_dev, g_dev_rate, g_have_ref ? "on" : "off", g_ref_delay_ms);
+    memset(dly_buf, 0, sizeof(dly_buf)); dly_pos = 0;
+
+    while (s->running && s->in_call) {
+        if (AI_PollingFrame(g_ai_dev, 0, 100) != 0) continue;
+
+        imp_frame_t frm, rfrm;
+        memset(&frm, 0, sizeof(frm));
+        memset(&rfrm, 0, sizeof(rfrm));
+        int rc = g_have_ref
+            ? AI_GetFrameAndRef(g_ai_dev, 0, &frm, &rfrm, IMP_BLOCK)
+            : AI_GetFrame(g_ai_dev, 0, &frm, IMP_BLOCK);
+        if (rc != 0) continue;
+
+        int n = frm.len / 2;
+        if (n > g_frm) n = g_frm;
+        memcpy(mic, frm.virAddr, n * 2);
+        if (g_have_ref && rfrm.virAddr && rfrm.len >= n * 2)
+            memcpy(ref, rfrm.virAddr, n * 2);
+        else
+            memset(ref, 0, sizeof(ref));
+        AI_ReleaseFrame(g_ai_dev, 0, &frm);
+        if (n != g_frm) continue;               /* AEC needs whole frames */
+
+        /* measure echo delay on the raw signals (before any alignment) */
+        if (g_verbose && g_have_ref) env_push(mic, ref, n, g_dev_rate / 1000);
+
+        /* align: delay the reference (echo arrives late) or the mic (echo early) */
+        if (g_ref_delay_ms > 0)      delay_line(ref, n, g_ref_delay_ms * g_dev_rate / 1000);
+        else if (g_ref_delay_ms < 0) delay_line(mic, n, -g_ref_delay_ms * g_dev_rate / 1000);
+
+        if (g_aec_engine == 3 && g_aec3_in >= 0) {
+            int blk = g_dev_rate / 100;
+            for (int off = 0; off + blk <= n; off += blk) {
+                if (full_write(g_aec3_in, ref + off, blk * 2) < 0 ||
+                    full_write(g_aec3_in, mic + off, blk * 2) < 0 ||
+                    full_read(g_aec3_out, out + off, blk * 2) < 0) {
+                    printf("[AEC3] helper died — sending raw mic\n");
+                    close(g_aec3_in); close(g_aec3_out);
+                    g_aec3_in = g_aec3_out = -1;
+                    memcpy(out + off, mic + off, (n - off) * 2);
+                    break;
+                }
+            }
+        } else if (g_aec_engine == 1 && g_waec) {
+            /* WebRTC works on 10 ms blocks: 160 samples @ 16 kHz, 80 @ 8 kHz */
+            int blk = g_dev_rate / 100;
+            float fn[IMP_FRM_MAX / 2], ff[IMP_FRM_MAX / 2], fo[IMP_FRM_MAX / 2], fo2[IMP_FRM_MAX / 2];
+            for (int off = 0; off + blk <= n; off += blk) {
+                for (int i = 0; i < blk; i++) { fn[i] = mic[off + i]; ff[i] = ref[off + i]; }
+                const float *nb[1] = { fn };
+                float *ob[1] = { fo };
+                if (g_have_ref) {
+                    WebRtcAec_BufferFarend(g_waec, ff, blk);
+                    if (WebRtcAec_Process(g_waec, nb, 1, ob, blk, (int16_t)g_sndcard_ms, 0) != 0)
+                        memcpy(fo, fn, blk * sizeof(float));
+                } else {
+                    memcpy(fo, fn, blk * sizeof(float));
+                }
+                float *src = fo;
+                if (g_wns_h) {
+                    const float *nb2[1] = { fo };
+                    float *ob2[1] = { fo2 };
+                    WebRtcNs_Analyze(g_wns_h, fo);
+                    WebRtcNs_Process(g_wns_h, nb2, 1, ob2);
+                    src = fo2;
+                }
+                for (int i = 0; i < blk; i++) {
+                    float v = src[i];
+                    out[off + i] = (int16_t)(v > 32767.f ? 32767 : v < -32768.f ? -32768 : v);
+                }
+            }
+        } else {
+            if (g_have_ref) speex_echo_cancellation(g_echo, mic, ref, out);
+            else            memcpy(out, mic, n * 2);
+            speex_preprocess_run(g_pp, out);
+        }
+
+        int txn = n;
+        const int16_t *txp = out;
+        if (s->codec != 9 && g_down) {           /* PCMU: 16 kHz -> 8 kHz */
+            spx_uint32_t inl = n, outl = RTP_FRM * 2;
+            speex_resampler_process_int(g_down, 0, out, &inl, tx, &outl);
+            txn = outl; txp = tx;
+        }
+
+        if (g_verbose) {
+            int a = peak16(mic, n), b = peak16(ref, n), c = peak16(out, n);
+            if (a > pk_mic) pk_mic = a;
+            if (b > pk_ref) pk_ref = b;
+            if (c > pk_out) pk_out = c;
+            if (++cnt >= 50) {
+                printf("[LVL] web->spk %5d | spk ref %5d | mic raw %5d -> sent %5d | AO queue %d\n",
+                       g_in_peak, pk_ref, pk_mic, pk_out, g_ao_busy);
+                if (g_have_ref && pk_ref > 3000) {
+                    int sc, lag = env_estimate(&sc);
+                    printf("[ECHO] delay estimate: echo arrives %+d ms after ref (match %d%%)\n", lag, sc);
+                }
+                g_in_peak = pk_mic = pk_ref = pk_out = cnt = 0;
+            }
+        }
+
+        if (txn > 0) rtp_send_frame(s, txp, txn);
+    }
+    printf("[MIC] Thread stopped\n");
+    return NULL;
+}
+
+/* ---- speaker: RTP (8 kHz) -> resample -> AO (bounded queue) ---- */
+static void *spk_thread(void *arg) {
+    sip_state_t *s = (sip_state_t *)arg;
+    int16_t pcm[IMP_FRM_MAX], dev[IMP_FRM_MAX + 16];
+    int dropped = 0;
+
+    printf("[SPK] Thread started (IMP AO dev 0, %d Hz, max queue %d ms)\n",
+           g_dev_rate, g_ao_maxq * 20);
+
+    while (s->running && s->in_call) {
+        struct pollfd pfd = { s->rtp_fd, POLLIN, 0 };
+        if (poll(&pfd, 1, 50) <= 0) continue;
+
+        int in_rate = 8000;
+        int n = rtp_recv_frame(s, pcm, IMP_FRM_MAX, &in_rate);
+        if (n <= 0) continue;
+
+        int pk = peak16(pcm, n);
+        if (pk > g_in_peak) g_in_peak = pk;
+
+        /* anti-clip limiter + optional software gain */
+        if (g_limit > 0) {
+            static int lim_gain = 1024;                         /* Q10 */
+            int amp = g_spk_amp > 1 ? g_spk_amp : 1;
+            int lim = g_limit / amp;
+            int want = (pk * lim_gain >> 10) > lim ? (lim << 10) / (pk ? pk : 1) : 1024;
+            if (want < lim_gain) lim_gain = want;
+            else if (lim_gain < 1024) lim_gain += 16;
+            if (lim_gain < 1024)
+                for (int i = 0; i < n; i++) pcm[i] = (int16_t)((int)pcm[i] * lim_gain >> 10);
+        }
+        if (g_spk_amp > 1) amplify_samples(pcm, n, g_spk_amp);
+
+        const int16_t *outp = pcm;
+        int outn = n;
+        if (g_up && in_rate == 8000) {             /* PCMU: 8 kHz -> 16 kHz */
+            spx_uint32_t inl = n, outl = IMP_FRM_MAX + 16;
+            speex_resampler_process_int(g_up, 0, pcm, &inl, dev, &outl);
+            outp = dev; outn = outl;
+        }
+
+        if (AO_QueryChnStat) {
+            imp_ochn_state_t st;
+            if (AO_QueryChnStat(0, 0, &st) == 0) {
+                g_ao_busy = st.chnBusyNum;
+                if (st.chnBusyNum > g_ao_maxq) {         /* latency cap */
+                    if (++dropped % 50 == 1)
+                        printf("[SPK] AO queue %d/%d frames (free %d), dropping\n",
+                               st.chnBusyNum, st.chnTotalNum, st.chnFreeNum);
+                    continue;
+                }
+            }
+        }
+
+        imp_frame_t f;
+        memset(&f, 0, sizeof(f));
+        f.bitwidth = 16;
+        f.soundmode = 1;
+        f.virAddr = (uint32_t *)outp;
+        f.len = outn * 2;
+        AO_SendFrame(0, 0, &f, IMP_BLOCK);
+    }
+    printf("[SPK] Thread stopped\n");
+    return NULL;
+}

@@ -1,0 +1,68 @@
+#!/bin/sh
+
+WPA=/etc/init.d/S38wpa_supplicant
+WEB=/etc/init.d/S60uhttpd
+FLAG=/run/nc_force_portal
+FAIL_LIMIT=180
+RETRY_AFTER=540
+STEP=10
+
+log() {
+	logger -t nc-wifiwatch "$*"
+}
+
+connected() {
+	[ "$(wpa_cli -i wlan0 status 2>/dev/null | sed -n 's/^wpa_state=//p')" = "COMPLETED" ] &&
+		ip -4 addr show wlan0 2>/dev/null | grep -q 'inet '
+}
+
+clients_on_ap() {
+	[ -n "$(wpa_cli -i wlan0 all_sta 2>/dev/null | grep -E '^([0-9a-f]{2}:){5}[0-9a-f]{2}$')" ]
+}
+
+enter_portal() {
+	log "Wi-Fi not connected for ${FAIL_LIMIT}s, starting setup AP"
+	"$WPA" stop
+	touch "$FLAG"
+	"$WPA" start
+	"$WPA" portal_confirmed
+	"$WEB" restart
+}
+
+leave_portal() {
+	log "Retrying the saved Wi-Fi network"
+	"$WPA" stop
+	rm -f "$FLAG"
+	"$WPA" start
+	"$WEB" restart
+}
+
+down=0
+in_portal=0
+while :; do
+	sleep "$STEP"
+
+	if [ -f "$FLAG" ]; then
+		in_portal=$((in_portal + STEP))
+		if [ ! -f /run/portal_mode ] || { [ "$in_portal" -ge "$RETRY_AFTER" ] && ! clients_on_ap; }; then
+			leave_portal
+			in_portal=0
+			down=0
+		fi
+		continue
+	fi
+
+	[ -f /run/portal_mode ] && continue
+	grep -q 'ssid=' /etc/wpa_supplicant.conf 2>/dev/null || continue
+
+	if connected; then
+		down=0
+	else
+		down=$((down + STEP))
+		if [ "$down" -ge "$FAIL_LIMIT" ]; then
+			enter_portal
+			in_portal=0
+			down=0
+		fi
+	fi
+done

@@ -1,0 +1,35 @@
+#!/bin/sh
+
+. /etc/init.d/lib-log
+
+PIDFILE=/run/nursecall.pid
+
+start() {
+	log -c 15 "Starting NurseCall"
+	start-stop-daemon -S -b -m -p "$PIDFILE" -x /bin/sh -- /usr/sbin/nursecall-run
+}
+
+stop() {
+	log -c 15 "Stopping NurseCall"
+	start-stop-daemon -K -q -p "$PIDFILE" 2>/dev/null
+	rm -f "$PIDFILE"
+	[ -p /run/sip_call.ctl ] && echo quit >/run/sip_call.ctl &
+	sleep 1
+	killall sip_call aec3d 2>/dev/null
+	sleep 1
+	killall -9 sip_call aec3d 2>/dev/null
+	rm -f /run/sip_call.state
+}
+
+case "$1" in
+	start) start ;;
+	stop) stop ;;
+	restart)
+		stop
+		start
+		;;
+	*)
+		echo "Usage: $0 {start|stop|restart}" >&2
+		exit 1
+		;;
+esac

@@ -1,0 +1,25 @@
+#!/bin/sh
+
+. /etc/init.d/lib-log
+
+PIDFILE=/run/nc-wifiwatch.pid
+
+case "$1" in
+	start)
+		log -c 15 "Starting Wi-Fi watchdog"
+		start-stop-daemon -S -b -m -p "$PIDFILE" -x /bin/sh -- /usr/sbin/nc-wifiwatch
+		;;
+	stop)
+		log -c 15 "Stopping Wi-Fi watchdog"
+		start-stop-daemon -K -q -p "$PIDFILE"
+		rm -f "$PIDFILE"
+		;;
+	restart)
+		"$0" stop
+		"$0" start
+		;;
+	*)
+		echo "Usage: $0 {start|stop|restart}" >&2
+		exit 1
+		;;
+esac
