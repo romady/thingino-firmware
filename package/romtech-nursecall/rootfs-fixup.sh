@@ -37,13 +37,20 @@ if [ -n "$api_cgi" ]; then
 fi
 
 if [ -f "$S38" ]; then
-	sed -i 's/ssid="THINGINO-\${last_two}"/ssid="NurseCall-${last_two}"/' "$S38"
+	sed -i 's/ssid="THINGINO-\${last_two}"/ssid="NC-MANAGER"/' "$S38"
 	sed -i "s|^if ! grep -q 'ssid=' \$CONFIG >/dev/null; then|if [ -f /run/nc_force_portal ]; then\n\tmode=\"portal\"\nelif ! grep -q 'ssid=' \$CONFIG >/dev/null; then|" "$S38"
 	if [ -n "$PSK" ]; then
 		sed -i "s|^\([[:space:]]*\)key_mgmt=NONE\$|\1key_mgmt=WPA-PSK\n\1proto=RSN\n\1pairwise=CCMP\n\1group=CCMP\n\1psk=\"$PSK\"|" "$S38"
 	fi
-	grep -q 'NurseCall-' "$S38" || { echo "rootfs-fixup: portal SSID not patched" >&2; exit 1; }
+	grep -q 'ssid="NC-MANAGER"' "$S38" || { echo "rootfs-fixup: portal SSID not patched" >&2; exit 1; }
 	grep -q 'nc_force_portal' "$S38" || { echo "rootfs-fixup: forced portal hook not patched" >&2; exit 1; }
+fi
+
+# Web UI only in the setup AP
+WEBINIT="$TARGET/etc/init.d/S60uhttpd"
+if [ -f "$WEBINIT" ]; then
+	sed -i 's|^start() {$|start() {\n\t[ -f /run/portal_mode ] \|\| return 0|' "$WEBINIT"
+	grep -q '/run/portal_mode ] || return 0' "$WEBINIT" || { echo "rootfs-fixup: uhttpd gate not patched" >&2; exit 1; }
 fi
 
 if [ -f "$BTN" ]; then

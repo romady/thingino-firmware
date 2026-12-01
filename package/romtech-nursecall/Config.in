@@ -18,7 +18,7 @@ if BR2_PACKAGE_ROMTECH_NURSECALL
 
 config BR2_PACKAGE_ROMTECH_NURSECALL_AP_PSK
 	string "Setup AP password"
-	default "nursecall123"
+	default ""
 	help
 	  WPA2 password of the NurseCall-XXXX setup access point.
 	  Leave empty for an open access point.
