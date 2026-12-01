@@ -71,6 +71,21 @@ restart_service() {
 	(/etc/init.d/S95nursecall restart >/dev/null 2>&1 && /etc/init.d/S97nc-io restart >/dev/null 2>&1 &)
 }
 
+set_host() {
+	echo "$1" >/etc/hostname
+	if grep -q '^127.0.1.1' /etc/hosts; then
+		sed -i "s/^127.0.1.1.*/127.0.1.1\t$1/" /etc/hosts
+	else
+		printf '127.0.1.1\t%s\n' "$1" >>/etc/hosts
+	fi
+	ifc=/etc/network/interfaces.d/wlan0
+	if [ -f "$ifc" ]; then
+		sed -i '/^[[:space:]]*hostname[[:space:]]/d' "$ifc"
+		printf '   hostname %s\n' "$1" >>"$ifc"
+	fi
+	hostname "$1"
+}
+
 saved_ssid() {
 	sed -n 's/^[[:space:]]*ssid="\(.*\)"$/\1/p' /etc/wpa_supplicant.conf 2>/dev/null | head -n 1
 }
@@ -170,6 +185,7 @@ case "$action" in
 			WIFI_PASS="$pass"
 		fi
 		save_conf
+		set_host "nc-manager-$room"
 		(sleep 2 && reboot) >/dev/null 2>&1 &
 		reply '{"ok":true,"reboot":true}'
 		;;
