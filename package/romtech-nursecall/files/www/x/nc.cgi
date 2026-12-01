@@ -37,7 +37,12 @@ check_auth() {
 	[ -n "$pass" ] || fail "Password required"
 	hash="$(sed -n 's/^root:\([^:]*\):.*/\1/p' /etc/shadow)"
 	salt="$(printf '%s' "$hash" | cut -d'$' -f3)"
-	[ "$(mkpasswd -m sha512 -S "$salt" "$pass")" = "$hash" ] || fail "Wrong password"
+	case "$hash" in
+	'$1$'*) m=md5 ;;
+	'$5$'*) m=sha256 ;;
+	*) m=sha512 ;;
+	esac
+	[ "$(mkpasswd -m "$m" -S "$salt" "$pass")" = "$hash" ] || fail "Wrong password"
 }
 
 is_uint() {
