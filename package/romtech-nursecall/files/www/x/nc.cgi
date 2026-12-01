@@ -93,10 +93,14 @@ status() {
 	mema="$(awk '/^MemAvailable/{print int($2/1024)}' /proc/meminfo)"
 	mac="$(cat /sys/class/net/wlan0/address 2>/dev/null)"
 	up="$(cut -d. -f1 /proc/uptime)"
+	temp=""
+	for z in /sys/class/thermal/thermal_zone*/temp; do
+		[ -r "$z" ] && read -r t <"$z" && [ -n "$t" ] && temp=$(((t + 500) / 1000)) && break
+	done
 	reply "{\"ok\":true,
 \"wifi\":{\"mode\":$(json_str "$mode"),\"saved\":$(json_str "$saved"),\"pass\":$(json_str "$pass"),\"ip\":$(json_str "$ip4"),\"mac\":$(json_str "$mac")},
 \"sys\":{\"hostname\":$(json_str "$(hostname)"),\"version\":$(json_str "$IMAGE_ID"),\"build\":$(json_str "$BUILD_ID"),\"time\":$(json_str "$BUILD_TIME"),
-\"soc\":$(json_str "$soc"),\"cpu\":$(json_str "$cpu"),\"bogomips\":$(json_str "$mhz"),\"load\":$(json_str "$load"),\"mem_total\":$(json_str "$memt"),\"mem_avail\":$(json_str "$mema"),\"uptime\":$(json_str "$up")},
+\"soc\":$(json_str "$soc"),\"cpu\":$(json_str "$cpu"),\"bogomips\":$(json_str "$mhz"),\"load\":$(json_str "$load"),\"temp\":$(json_str "$temp"),\"mem_total\":$(json_str "$memt"),\"mem_avail\":$(json_str "$mema"),\"uptime\":$(json_str "$up")},
 \"cfg\":{\"SIP_SERVER\":$(json_str "$SIP_SERVER"),\"SIP_USER\":$(json_str "$SIP_USER"),
 \"CODEC\":$(json_str "$CODEC"),\"SPK_GAIN\":$(json_str "$SPK_GAIN"),\"SPK_VOL\":$(json_str "$SPK_VOL"),
 \"MIC_VOL\":$(json_str "$MIC_VOL"),\"MIC_GAIN\":$(json_str "$MIC_GAIN"),\"AEC_MODE\":$(json_str "$AEC_MODE"),

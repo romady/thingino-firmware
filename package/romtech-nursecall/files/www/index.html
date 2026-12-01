@@ -68,7 +68,7 @@ nav svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:2;stro
 </head>
 <body>
 <div class="app">
-<header><h1 id="ttl">NurseCall</h1><p id="hsub">-</p></header>
+<header><h1>NurseCall Manager</h1></header>
 <main>
 
 <section class="tab on" id="t-home">
@@ -81,7 +81,6 @@ nav svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:2;stro
 <div class="row"><span>Wi-Fi</span><span id="rWifi">-</span></div>
 <div class="row"><span>IP server</span><span id="rSrv">-</span></div>
 <div class="row"><span>ID kamar</span><span id="rRoom">-</span></div>
-<div class="row"><span>Tujuan panggil</span><span>100</span></div>
 <div class="row"><span>Codec</span><span id="rCodec">-</span></div>
 </div>
 <label>Info perangkat</label>
@@ -91,9 +90,8 @@ nav svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:2;stro
 <div class="row"><span>Model</span><span id="rModel">-</span></div>
 <div class="row"><span>Prosesor</span><span id="rCpu">-</span></div>
 <div class="row"><span>Beban CPU</span><span id="rLoad">-</span></div>
+<div class="row" id="rowTemp" style="display:none"><span>Suhu CPU</span><span id="rTemp">-</span></div>
 <div class="row"><span>Memori</span><span id="rMem">-</span></div>
-<div class="row"><span>MAC Wi-Fi</span><span id="rMac">-</span></div>
-<div class="row"><span>Menyala</span><span id="rUp">-</span></div>
 </div>
 </section>
 
@@ -141,15 +139,13 @@ nav svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:2;stro
 <script>
 var $=function(i){return document.getElementById(i)},cfg=null,codec='g722',aec='2',ns='1';
 var SL=['SPK_GAIN','SPK_VOL','MIC_VOL','MIC_GAIN'];
-var TITLES={home:['NurseCall',''],wifi:['Wi-Fi & Server','Mode setup · NC-MANAGER'],mixer:['Mixer','Speaker, mic, codec, dan peredam echo']};
-var hostSub='';
 function toast(t){var m=$('msg');m.textContent=t;m.style.display='block';clearTimeout(m.t);m.t=setTimeout(function(){m.style.display='none'},3500)}
 function post(d){var b=Object.keys(d).map(function(k){return encodeURIComponent(k)+'='+encodeURIComponent(d[k])}).join('&');
 return fetch('/x/nc.cgi',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:b}).then(function(r){return r.json()}).catch(function(){return {ok:false,error:'Perangkat tidak menjawab'}})}
 function done(j,t){toast(j.ok?(t||'Tersimpan'):(j.error||'Gagal'));return j}
 function show(t){document.querySelectorAll('.tab').forEach(function(e){e.classList.toggle('on',e.id=='t-'+t)});
 document.querySelectorAll('nav button').forEach(function(b){b.classList.toggle('on',b.dataset.t==t)});
-$('ttl').textContent=TITLES[t][0];$('hsub').textContent=TITLES[t][1]||hostSub;window.scrollTo(0,0)}
+window.scrollTo(0,0)}
 document.querySelectorAll('nav button').forEach(function(b){b.onclick=function(){show(b.dataset.t)}});
 function seg(id,val){document.querySelectorAll('#'+id+' button').forEach(function(b){b.classList.toggle('on',b.dataset.v==val)})}
 $('segCodec').onclick=function(e){if(e.target.dataset.v){codec=e.target.dataset.v;seg('segCodec',codec)}};
@@ -189,8 +185,7 @@ $('rCodec').textContent=c.CODEC=='pcmu'?'G.711':'G.722 (HD)';
 $('rVer').textContent=y.build||'-';$('rTime').textContent=y.time||'-';$('rModel').textContent=y.version||'-';
 $('rCpu').textContent=[(y.soc||'').toUpperCase(),y.cpu].filter(Boolean).join(' · ')||'-';
 $('rLoad').textContent=y.load||'-';$('rMem').textContent=y.mem_total?(y.mem_avail+' MB bebas dari '+y.mem_total+' MB'):'-';
-$('rMac').textContent=w.mac||'-';$('rUp').textContent=dur(y.uptime);
-hostSub=(c.SIP_USER?'Kamar '+c.SIP_USER+' · ':'')+(y.hostname||'');if($('t-home').classList.contains('on'))$('hsub').textContent=hostSub;
+if(y.temp){$('rowTemp').style.display='';$('rTemp').textContent=y.temp+' °C'}
 if(!cfg){cfg=c;$('server').value=c.SIP_SERVER||'';$('room').value=c.SIP_USER||'';$('ssid').value=w.saved||'';$('wpass').value=w.pass||'';
 document.querySelectorAll('.net').forEach(function(x){x.classList.toggle('sel',x.querySelector('b').textContent==w.saved)});
 SL.forEach(function(k){$(k).value=c[k];$('v'+k).textContent=c[k]});codec=c.CODEC||'g722';aec=c.AEC_MODE||'2';ns=c.NS_LEVEL||'1';seg('segCodec',codec);seg('segAec',aec)}
