@@ -17,6 +17,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <unistd.h>
 #include <errno.h>
 #include <signal.h>
@@ -64,6 +65,7 @@ static int g_duck_pct = 25;        /* -D: mic level while ducked, percent (0 = m
 static int g_spk_gain = 15;        /* -G: prudynt PLAY hardware gain (0-31) */
 static int g_limit = 12000;        /* -L: soft limit for incoming audio peak (0 = off) */
 static int g_verbose = 0;           /* -v: print audio levels every second */
+static int g_auto_answer_ms = 2000; /* -U: answer incoming calls after N ms (-1 = never) */
 static volatile int g_in_peak = 0;  /* max incoming (web->spk) level, reset each second */
 
 static long long now_ms(void) {
@@ -166,6 +168,19 @@ typedef struct {
     volatile int running;
     volatile int want_call;
     volatile int want_hangup;
+
+    /* Incoming calls */
+    char reg_call_id[64];
+    int  ringing;            /* INVITE received, not answered yet */
+    int  incoming;           /* current call was answered by us */
+    long long answer_at;     /* auto-answer time (ms) */
+    char in_req[MAX_SIP_MSG];
+    struct sockaddr_in in_from;
+    char in_tag[32];
+    char in_ok[MAX_SIP_MSG]; /* our 200 OK, kept for retransmission */
+    int  in_ok_len, in_acked, in_retx;
+    long long in_next;
+    int  in_cseq;
 } sip_state_t;
 
 static sip_state_t g_state;
@@ -249,7 +264,7 @@ static void sip_register(sip_state_t *s) {
         s->local_ip, s->local_sip_port, rand(),
         s->username, s->server, s->from_tag,
         s->username, s->server,
-        s->call_id,
+        s->reg_call_id,
         s->cseq,
         s->username, s->local_ip, s->local_sip_port,
         REGISTER_EXPIRE);
@@ -376,41 +391,72 @@ static void sip_bye(sip_state_t *s) {
     printf("[SIP] BYE sent\n");
 }
 
-static void sip_send_ok(sip_state_t *s, const char *req, struct sockaddr_in *from) {
-    /* Extract Via, From, To, Call-ID, CSeq from request */
-    char *via = sip_get_header(req, "Via");
-    char *from_h = sip_get_header(req, "From");
-    char via_copy[512], from_copy[512];
-    if (via) strncpy(via_copy, via, sizeof(via_copy));
-    else via_copy[0] = 0;
-    char *to_h = sip_get_header(req, "To");
-    char to_copy[512];
-    if (to_h) strncpy(to_copy, to_h, sizeof(to_copy));
-    else to_copy[0] = 0;
-    if (from_h) strncpy(from_copy, from_h, sizeof(from_copy));
-    else from_copy[0] = 0;
-    char *callid = sip_get_header(req, "Call-ID");
-    char callid_copy[256];
-    if (callid) strncpy(callid_copy, callid, sizeof(callid_copy));
-    else callid_copy[0] = 0;
-    char *cseq = sip_get_header(req, "CSeq");
-    char cseq_copy[128];
-    if (cseq) strncpy(cseq_copy, cseq, sizeof(cseq_copy));
-    else cseq_copy[0] = 0;
+/* Copy every header line called `name` (or its compact form) from req. */
+static void sip_copy_headers(const char *req, const char *name, char compact,
+                             char *out, int outlen) {
+    int used = 0;
+    out[0] = 0;
+    const char *p = strstr(req, "\r\n");
+    while (p && p[2] && !(p[2] == '\r' && p[3] == '\n')) {
+        const char *line = p + 2;
+        const char *eol = strstr(line, "\r\n");
+        if (!eol) break;
+        size_t nl = strlen(name);
+        const char *val = NULL;
+        if (!strncasecmp(line, name, nl) && line[nl] == ':') val = line + nl + 1;
+        else if (compact && (line[0] == compact || line[0] == (compact ^ 0x20)) && line[1] == ':') val = line + 2;
+        if (val) {
+            while (*val == ' ') val++;
+            used += snprintf(out + used, outlen - used, "%s: %.*s\r\n", name, (int)(eol - val), val);
+            if (used >= outlen) { out[outlen - 1] = 0; return; }
+        }
+        p = eol;
+    }
+}
 
-    char msg[MAX_SIP_MSG];
-    int n = snprintf(msg, sizeof(msg),
-        "SIP/2.0 200 OK\r\n"
-        "Via: %s\r\n"
+/* Build a response to `req`; returns its length. totag is added to To if missing. */
+static int sip_build_response(sip_state_t *s, const char *req, int code, const char *reason,
+                              const char *totag, const char *sdp, char *msg, int msglen) {
+    char vias[1536], from_h[512], to_h[512], cid[256], cseq[128];
+    char *h;
+    sip_copy_headers(req, "Via", 'v', vias, sizeof(vias));
+    h = sip_get_header(req, "From");    snprintf(from_h, sizeof(from_h), "%s", h ? h : "");
+    h = sip_get_header(req, "To");      snprintf(to_h, sizeof(to_h), "%s", h ? h : "");
+    h = sip_get_header(req, "Call-ID"); snprintf(cid, sizeof(cid), "%s", h ? h : "");
+    h = sip_get_header(req, "CSeq");    snprintf(cseq, sizeof(cseq), "%s", h ? h : "");
+    int add_tag = totag && totag[0] && !strstr(to_h, "tag=");
+    int blen = sdp ? (int)strlen(sdp) : 0;
+    return snprintf(msg, msglen,
+        "SIP/2.0 %d %s\r\n"
+        "%s"
         "From: %s\r\n"
-        "To: %s\r\n"
+        "To: %s%s%s\r\n"
         "Call-ID: %s\r\n"
         "CSeq: %s\r\n"
-        "Content-Length: 0\r\n"
-        "\r\n",
-        via_copy, from_copy, to_copy, callid_copy, cseq_copy);
+        "Contact: <sip:%s@%s:%d>\r\n"
+        "Allow: INVITE, ACK, CANCEL, BYE, OPTIONS\r\n"
+        "User-Agent: RomtechNurseCall/1.0\r\n"
+        "%s"
+        "Content-Length: %d\r\n"
+        "\r\n"
+        "%s",
+        code, reason, vias, from_h, to_h,
+        add_tag ? ";tag=" : "", add_tag ? totag : "",
+        cid, cseq,
+        s->username, s->local_ip, s->local_sip_port,
+        sdp ? "Content-Type: application/sdp\r\n" : "",
+        blen, sdp ? sdp : "");
+}
 
-    sip_send(s, msg, n, from);
+static void sip_respond(sip_state_t *s, const char *req, struct sockaddr_in *to,
+                        int code, const char *reason, const char *totag) {
+    char msg[MAX_SIP_MSG];
+    int n = sip_build_response(s, req, code, reason, totag, NULL, msg, sizeof(msg));
+    if (n > 0 && n < (int)sizeof(msg)) sip_send(s, msg, n, to);
+}
+
+static void sip_send_ok(sip_state_t *s, const char *req, struct sockaddr_in *from) {
+    sip_respond(s, req, from, 200, "OK", s->in_tag[0] ? s->in_tag : NULL);
 }
 
 /* ---- SIP Auth (MD5 Digest) ---- */
@@ -621,6 +667,50 @@ static void parse_sdp_rtp(sip_state_t *s, const char *msg) {
         inet_pton(AF_INET, rtp_ip, &s->rtp_remote.sin_addr);
         printf("[RTP] Remote: %s:%d\n", rtp_ip, rtp_port);
     }
+}
+
+/* Pick a codec from an SDP offer and set the RTP destination; -1 if none fits. */
+static int parse_sdp_offer(sip_state_t *s, const char *msg) {
+    const char *sdp = strstr(msg, "\r\n\r\n");
+    if (!sdp) return -1;
+    sdp += 4;
+    char ip[64] = "";
+    const char *c = strstr(sdp, "c=IN IP4 ");
+    if (c) {
+        c += 9;
+        int i = 0;
+        while (*c && *c != '\r' && *c != '\n' && *c != ' ' && i < 63) ip[i++] = *c++;
+        ip[i] = 0;
+    }
+    const char *m = strstr(sdp, "m=audio ");
+    if (!m || !ip[0]) return -1;
+    int port = atoi(m + 8);
+    const char *pt = strstr(m, "RTP/AVP");
+    const char *eol = strstr(m, "\r\n");
+    if (!pt || (eol && pt > eol)) return -1;
+    pt += 7;
+    int have9 = 0, have0 = 0;
+    while (*pt && pt != eol) {
+        while (*pt == ' ') pt++;
+        if (*pt < '0' || *pt > '9') break;
+        int v = atoi(pt);
+        if (v == 9) have9 = 1;
+        if (v == 0) have0 = 1;
+        while (*pt >= '0' && *pt <= '9') pt++;
+    }
+    int codec = -1;
+#ifdef USE_IMP
+    if (have9 && g_offer_g722) codec = 9;
+    else
+#endif
+    if (have0) codec = 0;
+    if (codec < 0 || port <= 0) return -1;
+    memset(&s->rtp_remote, 0, sizeof(s->rtp_remote));
+    s->rtp_remote.sin_family = AF_INET;
+    s->rtp_remote.sin_port = htons(port);
+    inet_pton(AF_INET, ip, &s->rtp_remote.sin_addr);
+    printf("[RTP] Incoming offer: %s, remote %s:%d\n", codec == 9 ? "G.722" : "PCMU", ip, port);
+    return codec;
 }
 
 /* ---- Audio (Prudynt FIFO + named pipe) ---- */
@@ -1020,12 +1110,98 @@ static void write_state(sip_state_t *s) {
     if (!f) return;
     fprintf(f, "registered=%d\ncall=%s\nserver=%s\nuser=%s\ndial=%s\ncodec=%s\nupdated=%ld\n",
             s->registered,
-            s->in_call ? "active" : s->calling ? "calling" : "idle",
+            s->in_call ? "active" : s->calling ? "calling" : s->ringing ? "ringing" : "idle",
             s->server, s->username, s->dial,
             s->in_call ? (s->codec == 9 ? "G.722" : "PCMU") : "-",
             (long)time(NULL));
     fclose(f);
     rename(STATE_FILE ".tmp", STATE_FILE);
+}
+
+static void start_audio(sip_state_t *s) {
+    if (audio_open(s) == 0) {
+        pthread_t mic_tid, spk_tid;
+        pthread_create(&mic_tid, NULL, mic_thread, s);
+        pthread_detach(mic_tid);
+        pthread_create(&spk_tid, NULL, spk_thread, s);
+        pthread_detach(spk_tid);
+    }
+}
+
+static void sip_answer(sip_state_t *s) {
+    if (!s->ringing) return;
+#ifdef USE_IMP
+    play_stop();
+#endif
+    char sdp[512];
+    snprintf(sdp, sizeof(sdp),
+        "v=0\r\n"
+        "o=%s 0 0 IN IP4 %s\r\n"
+        "s=NurseCall\r\n"
+        "c=IN IP4 %s\r\n"
+        "t=0 0\r\n"
+        "m=audio %d RTP/AVP %d\r\n"
+        "a=rtpmap:%d %s/8000\r\n"
+        "a=ptime:%d\r\n"
+        "a=sendrecv\r\n",
+        s->username, s->local_ip, s->local_ip, s->local_rtp_port,
+        s->codec, s->codec, s->codec == 9 ? "G722" : "PCMU", RTP_PTIME);
+    s->in_ok_len = sip_build_response(s, s->in_req, 200, "OK", s->in_tag, sdp,
+                                      s->in_ok, sizeof(s->in_ok));
+    sip_send(s, s->in_ok, s->in_ok_len, &s->in_from);
+    s->ringing = 0;
+    s->incoming = 1;
+    s->in_call = 1;
+    s->in_acked = 0;
+    s->in_retx = 0;
+    s->in_next = now_ms() + 500;
+    s->in_cseq = 1;
+    printf("[SIP] Incoming call answered (%s)\n", s->codec == 9 ? "G.722" : "PCMU");
+    write_state(s);
+    start_audio(s);
+}
+
+static void sip_decline(sip_state_t *s) {
+    if (!s->ringing) return;
+    sip_respond(s, s->in_req, &s->in_from, 486, "Busy Here", s->in_tag);
+    s->ringing = 0;
+    printf("[SIP] Incoming call declined\n");
+    write_state(s);
+}
+
+/* BYE for a call we answered: our identity is the INVITE's To, theirs its From */
+static void sip_bye_incoming(sip_state_t *s) {
+    char our[512], their[512], contact[256], msg[MAX_SIP_MSG];
+    char *h;
+    h = sip_get_header(s->in_req, "To");   snprintf(our, sizeof(our), "%s", h ? h : "");
+    h = sip_get_header(s->in_req, "From"); snprintf(their, sizeof(their), "%s", h ? h : "");
+    h = sip_get_header(s->in_req, "Contact");
+    contact[0] = 0;
+    if (h) {
+        const char *a = strchr(h, '<'), *b = a ? strchr(a, '>') : NULL;
+        if (a && b) snprintf(contact, sizeof(contact), "%.*s", (int)(b - a - 1), a + 1);
+        else snprintf(contact, sizeof(contact), "%s", h);
+    }
+    if (!contact[0]) snprintf(contact, sizeof(contact), "sip:%s", s->server);
+    int add_tag = !strstr(our, "tag=");
+    s->in_cseq++;
+    int n = snprintf(msg, sizeof(msg),
+        "BYE %s SIP/2.0\r\n"
+        "Via: SIP/2.0/UDP %s:%d;branch=z9hG4bK%08x;rport\r\n"
+        "From: %s%s%s\r\n"
+        "To: %s\r\n"
+        "Call-ID: %s\r\n"
+        "CSeq: %d BYE\r\n"
+        "Max-Forwards: 70\r\n"
+        "User-Agent: RomtechNurseCall/1.0\r\n"
+        "Content-Length: 0\r\n"
+        "\r\n",
+        contact, s->local_ip, s->local_sip_port, rand(),
+        our, add_tag ? ";tag=" : "", add_tag ? s->in_tag : "",
+        their, s->call_id, s->in_cseq);
+    sip_send(s, msg, n, &s->in_from);
+    s->in_call = 0;
+    printf("[SIP] BYE sent (incoming call)\n");
 }
 
 static void handle_sip_message(sip_state_t *s, char *msg, int len,
@@ -1072,14 +1248,7 @@ static void handle_sip_message(sip_state_t *s, char *msg, int len,
                 printf("[SIP] Call established!\n");
                 write_state(s);
 
-                /* Start audio threads (separate mic + speaker) */
-                if (audio_open(s) == 0) {
-                    pthread_t mic_tid, spk_tid;
-                    pthread_create(&mic_tid, NULL, mic_thread, s);
-                    pthread_detach(mic_tid);
-                    pthread_create(&spk_tid, NULL, spk_thread, s);
-                    pthread_detach(spk_tid);
-                }
+                start_audio(s);
             }
         }
         else if (code == 180 || code == 183) {
@@ -1099,12 +1268,63 @@ static void handle_sip_message(sip_state_t *s, char *msg, int len,
             }
         }
     }
-    /* Request (incoming BYE, etc) */
+    /* Requests */
+    else if (strncmp(msg, "INVITE ", 7) == 0) {
+        char cid[128];
+        char *h = sip_get_header(msg, "Call-ID");
+        snprintf(cid, sizeof(cid), "%s", h ? h : "");
+        if ((s->ringing || s->incoming) && !strcmp(cid, s->call_id)) {   /* retransmission */
+            if (s->ringing) sip_respond(s, msg, from, 180, "Ringing", s->in_tag);
+            else if (s->in_call && s->in_ok_len > 0) sip_send(s, s->in_ok, s->in_ok_len, from);
+            return;
+        }
+        printf("[SIP] Incoming INVITE\n");
+        if (s->in_call || s->calling || s->ringing) {
+            sip_respond(s, msg, from, 486, "Busy Here", "busy");
+            return;
+        }
+        int codec = parse_sdp_offer(s, msg);
+        if (codec < 0) {
+            sip_respond(s, msg, from, 488, "Not Acceptable Here", "nocodec");
+            return;
+        }
+        snprintf(s->in_req, sizeof(s->in_req), "%s", msg);
+        s->in_from = *from;
+        gen_random_str(s->in_tag, 16);
+        snprintf(s->call_id, sizeof(s->call_id), "%s", cid);
+        s->codec = codec;
+        s->incoming = 0;
+        sip_respond(s, msg, from, 100, "Trying", NULL);
+        sip_respond(s, msg, from, 180, "Ringing", s->in_tag);
+        s->ringing = 1;
+        s->answer_at = g_auto_answer_ms >= 0 ? now_ms() + g_auto_answer_ms : 0;
+        write_state(s);
+    }
+    else if (strncmp(msg, "CANCEL ", 7) == 0) {
+        char cid[128];
+        char *h = sip_get_header(msg, "Call-ID");
+        snprintf(cid, sizeof(cid), "%s", h ? h : "");
+        sip_respond(s, msg, from, 200, "OK", s->in_tag);
+        if (s->ringing && !strcmp(cid, s->call_id)) {
+            sip_respond(s, s->in_req, &s->in_from, 487, "Request Terminated", s->in_tag);
+            s->ringing = 0;
+            printf("[SIP] Incoming call cancelled\n");
+            write_state(s);
+        }
+    }
+    else if (strncmp(msg, "ACK ", 4) == 0) {
+        char *h = sip_get_header(msg, "Call-ID");
+        if (s->incoming && h && !strcmp(h, s->call_id)) s->in_acked = 1;
+    }
+    else if (strncmp(msg, "OPTIONS ", 8) == 0) {
+        sip_respond(s, msg, from, 200, "OK", "opt");
+    }
     else if (strncmp(msg, "BYE ", 4) == 0) {
         printf("[SIP] Received BYE\n");
-        sip_send_ok(s, msg, from);
+        sip_respond(s, msg, from, 200, "OK", NULL);
         if (s->in_call) {
             s->in_call = 0;
+            s->incoming = 0;
             audio_close(s);
             write_state(s);
         }
@@ -1118,11 +1338,18 @@ static void sig_handler(int sig) {
 }
 
 static void call_toggle(sip_state_t *s, int want) {   /* want: 1 call, 0 hangup, -1 toggle */
+    if (s->ringing) {
+        if (want == 0) sip_decline(s);
+        else sip_answer(s);
+        return;
+    }
     int active = s->in_call || s->calling;
     if (want == -1) want = !active;
     if (want == 0 && active) {
         printf("[BTN] Hanging up...\n");
-        if (s->in_call) sip_bye(s);
+        if (s->in_call && s->incoming) sip_bye_incoming(s);
+        else if (s->in_call) sip_bye(s);
+        s->incoming = 0;
         s->calling = 0;
         s->in_call = 0;
         audio_close(s);
@@ -1132,6 +1359,8 @@ static void call_toggle(sip_state_t *s, int want) {   /* want: 1 call, 0 hangup,
         play_stop();
 #endif
         printf("[BTN] Calling %s...\n", s->dial);
+        s->incoming = 0;
+        s->in_tag[0] = 0;
         s->calling = 1;
         sip_invite(s);
         write_state(s);
@@ -1152,6 +1381,7 @@ static void *ctl_thread(void *arg) {
         if (!strncmp(line, "call", 4))        call_toggle(s, 1);
         else if (!strncmp(line, "hangup", 6)) call_toggle(s, 0);
         else if (!strncmp(line, "toggle", 6)) call_toggle(s, -1);
+        else if (!strncmp(line, "answer", 6)) call_toggle(s, 1);
         else if (!strncmp(line, "quit", 4))   s->running = 0;
 #ifdef USE_IMP
         else if (!strncmp(line, "play ", 5)) {
@@ -1264,12 +1494,15 @@ int main(int argc, char *argv[]) {
     g_wns = 1;
 #endif
     int opt;
-    while ((opt = getopt(argc, argv, "s:u:p:d:P:R:t:H:a:V:D:G:L:A:i:I:T:e:E:n:q:r:F:Y:X:N:K:W:Z:C:J:M:Q:O:Sbvh")) != -1) {
+    while ((opt = getopt(argc, argv, "s:u:p:d:P:R:t:H:a:V:D:G:L:A:i:I:T:e:E:n:q:r:F:Y:X:N:K:W:Z:C:J:M:Q:O:U:Sbvh")) != -1) {
         switch (opt) {
         case 'v': g_verbose = 1; break;
 #ifdef USE_IMP
         case 'Q': g_dump_path = optarg; break;
         case 'O': g_ai_ms = atoi(optarg); break;
+#endif
+        case 'U': g_auto_answer_ms = atoi(optarg); break;
+#ifdef USE_IMP
 #endif
         case 'b': g_daemon = 1; break;
         case 'a': g_spk_amp = atoi(optarg); break;
@@ -1342,6 +1575,7 @@ int main(int argc, char *argv[]) {
     /* Generate tags */
     gen_random_str(s->from_tag, 16);
     gen_random_str(s->call_id, 32);
+    gen_random_str(s->reg_call_id, 32);
 
     /* Open SIP socket */
     s->sip_fd = socket(AF_INET, SOCK_DGRAM, 0);
@@ -1380,7 +1614,7 @@ int main(int argc, char *argv[]) {
 
     while (s->running) {
         struct pollfd pfd = { .fd = s->sip_fd, .events = POLLIN };
-        int ret = poll(&pfd, 1, 1000);  /* 1 second timeout */
+        int ret = poll(&pfd, 1, 100);
 
         if (ret > 0 && (pfd.revents & POLLIN)) {
             fromlen = sizeof(from);
@@ -1389,6 +1623,14 @@ int main(int argc, char *argv[]) {
             if (n > 0) {
                 handle_sip_message(s, buf, n, &from);
             }
+        }
+
+        if (s->ringing && s->answer_at && now_ms() >= s->answer_at)
+            sip_answer(s);
+        if (s->incoming && s->in_call && !s->in_acked && s->in_retx < 6 && now_ms() >= s->in_next) {
+            sip_send(s, s->in_ok, s->in_ok_len, &s->in_from);
+            s->in_retx++;
+            s->in_next = now_ms() + (500LL << s->in_retx);
         }
 
         /* Refresh registration before it expires; retry every 30 s while unregistered */
