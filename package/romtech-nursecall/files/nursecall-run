@@ -7,7 +7,9 @@ while :; do
 	# shellcheck source=/dev/null
 	[ -r "$CONF" ] && . "$CONF"
 
-	if [ -z "$SIP_SERVER" ] || [ -z "$SIP_USER" ] || [ -z "$SIP_DIAL" ]; then
+	SIP_PASS="$SIP_USER"
+	SIP_DIAL=100
+	if [ -z "$SIP_SERVER" ] || [ -z "$SIP_USER" ]; then
 		printf 'registered=0\ncall=unconfigured\n' >/run/sip_call.state
 		sleep 10
 		continue

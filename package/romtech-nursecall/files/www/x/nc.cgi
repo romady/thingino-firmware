@@ -32,19 +32,6 @@ state_get() {
 	[ -r "$STATE" ] && sed -n "s/^$1=//p" "$STATE" | head -n 1
 }
 
-check_auth() {
-	pass="$(form_get auth)"
-	[ -n "$pass" ] || fail "Password required"
-	hash="$(sed -n 's/^root:\([^:]*\):.*/\1/p' /etc/shadow)"
-	salt="$(printf '%s' "$hash" | cut -d'$' -f3)"
-	case "$hash" in
-	'$1$'*) m=md5 ;;
-	'$5$'*) m=sha256 ;;
-	*) m=sha512 ;;
-	esac
-	[ "$(mkpasswd -m "$m" -S "$salt" "$pass")" = "$hash" ] || fail "Wrong password"
-}
-
 is_uint() {
 	case "$1" in '' | *[!0-9]*) return 1 ;; esac
 	[ "$1" -ge "$2" ] && [ "$1" -le "$3" ]
@@ -91,13 +78,17 @@ status() {
 	rssi="$(wpa_cli -i wlan0 signal_poll 2>/dev/null | sed -n 's/^RSSI=//p')"
 	mode=client
 	[ -f /run/portal_mode ] && mode=setup
+	saved="$(sed -n 's/^[[:space:]]*ssid="\(.*\)"$/\1/p' /etc/wpa_supplicant.conf 2>/dev/null | head -n 1)"
+	mqtt=0
+	[ -r /run/nc_mqtt ] && read -r mqtt </run/nc_mqtt
 	ver="$(sed -n 's/^IMAGE_ID=//p; s/^BUILD_ID=//p' /etc/os-release 2>/dev/null | tr '\n' ' ' | tr -d '"')"
 	up="$(cut -d. -f1 /proc/uptime)"
 	reply "{\"ok\":true,
 \"registered\":$(json_str "$(state_get registered)"),
 \"call\":$(json_str "$(state_get call)"),
 \"codec\":$(json_str "$(state_get codec)"),
-\"wifi\":{\"mode\":$(json_str "$mode"),\"ssid\":$(json_str "$ssid"),\"ip\":$(json_str "$ip4"),\"rssi\":$(json_str "$rssi")},
+\"mqtt\":$(json_str "$mqtt"),
+\"wifi\":{\"mode\":$(json_str "$mode"),\"ssid\":$(json_str "$ssid"),\"saved\":$(json_str "$saved"),\"ip\":$(json_str "$ip4"),\"rssi\":$(json_str "$rssi")},
 \"hostname\":$(json_str "$(hostname)"),\"version\":$(json_str "$ver"),\"uptime\":$(json_str "$up"),
 \"cfg\":{\"SIP_SERVER\":$(json_str "$SIP_SERVER"),\"SIP_USER\":$(json_str "$SIP_USER"),\"SIP_DIAL\":$(json_str "$SIP_DIAL"),
 \"CODEC\":$(json_str "$CODEC"),\"SPK_GAIN\":$(json_str "$SPK_GAIN"),\"SPK_VOL\":$(json_str "$SPK_VOL"),
@@ -123,21 +114,6 @@ case "$action" in
 esac
 
 case "$action" in
-	sip)
-		load_conf
-		SIP_SERVER="$(form_get SIP_SERVER)"
-		SIP_USER="$(form_get SIP_USER)"
-		SIP_DIAL="$(form_get SIP_DIAL)"
-		CODEC="$(form_get CODEC)"
-		p="$(form_get SIP_PASS)"
-		[ -n "$p" ] && SIP_PASS="$p"
-		printf '%s' "$SIP_SERVER" | grep -qE '^[A-Za-z0-9.-]{1,64}$' || fail "Invalid server address"
-		printf '%s' "$SIP_USER$SIP_DIAL" | grep -qE '^[A-Za-z0-9_.+*#-]{2,64}$' || fail "Invalid extension or dial number"
-		case "$CODEC" in g722 | pcmu) ;; *) fail "Invalid codec" ;; esac
-		save_conf
-		restart_service
-		reply '{"ok":true}'
-		;;
 	mixer)
 		load_conf
 		SPK_GAIN="$(form_get SPK_GAIN)"
@@ -146,6 +122,8 @@ case "$action" in
 		MIC_GAIN="$(form_get MIC_GAIN)"
 		AEC_MODE="$(form_get AEC_MODE)"
 		NS_LEVEL="$(form_get NS_LEVEL)"
+		CODEC="$(form_get CODEC)"
+		case "$CODEC" in g722 | pcmu) ;; *) fail "Codec tidak valid" ;; esac
 		is_uint "$SPK_GAIN" 0 31 || fail "Speaker gain must be 0-31"
 		is_uint "$SPK_VOL" 0 120 || fail "Speaker volume must be 0-120"
 		is_uint "$MIC_VOL" 0 120 || fail "Mic volume must be 0-120"
@@ -159,9 +137,19 @@ case "$action" in
 	wifi)
 		ssid="$(form_get ssid)"
 		pass="$(form_get pass)"
-		[ -n "$ssid" ] || fail "SSID is required"
-		[ "${#pass}" -ge 8 ] || fail "Wi-Fi password must be at least 8 characters"
-		wlan configure "$ssid" "$pass" >/dev/null 2>&1 || fail "Could not save Wi-Fi settings"
+		srv="$(form_get server)"
+		room="$(form_get room)"
+		[ -n "$ssid" ] || fail "Pilih atau ketik nama jaringan"
+		[ "${#pass}" -ge 8 ] || fail "Password Wi-Fi minimal 8 karakter"
+		printf '%s' "$srv" | grep -qE '^[A-Za-z0-9.-]{1,64}$' || fail "IP server tidak valid"
+		printf '%s' "$room" | grep -qE '^[0-9]{1,6}$' || fail "ID kamar harus angka"
+		load_conf
+		SIP_SERVER="$srv"
+		SIP_USER="$room"
+		SIP_PASS="$room"
+		SIP_DIAL=100
+		save_conf
+		wlan configure "$ssid" "$pass" >/dev/null 2>&1 || fail "Gagal menyimpan Wi-Fi"
 		(sleep 2 && reboot) >/dev/null 2>&1 &
 		reply '{"ok":true,"reboot":true}'
 		;;

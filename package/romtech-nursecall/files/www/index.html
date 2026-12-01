@@ -2,125 +2,190 @@
 <html lang="id">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>NurseCall</title>
 <style>
-:root{--b:#0b6e4f;--bg:#f3f6f5;--c:#fff;--t:#1c2a26;--m:#6b7c77;--r:#c0392b}
 *{box-sizing:border-box}
-body{margin:0;font:15px/1.4 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:var(--bg);color:var(--t)}
-header{background:var(--b);color:#fff;padding:14px 16px;display:flex;justify-content:space-between;align-items:center}
-header b{font-size:18px}
-header small{opacity:.85}
-main{max-width:560px;margin:0 auto;padding:12px}
-section{background:var(--c);border-radius:10px;padding:14px 16px;margin:0 0 12px;box-shadow:0 1px 2px rgba(0,0,0,.06)}
-h2{font-size:15px;margin:0 0 10px;color:var(--b)}
-.row{display:flex;justify-content:space-between;padding:4px 0;border-bottom:1px solid #eef1f0}
-.row:last-child{border:0}
-.row span:first-child{color:var(--m)}
-label{display:block;margin:10px 0 4px;color:var(--m);font-size:13px}
-input,select{width:100%;padding:9px 10px;border:1px solid #cfd8d5;border-radius:7px;font:inherit;background:#fff}
-input[type=range]{padding:0}
-.rv{float:right;color:var(--t);font-weight:600}
-button{margin-top:12px;width:100%;padding:11px;border:0;border-radius:8px;background:var(--b);color:#fff;font:600 15px system-ui,sans-serif;cursor:pointer}
-button.alt{background:#e7eeec;color:var(--t)}
-button.red{background:var(--r)}
-.two{display:flex;gap:8px}
-.two button{flex:1}
-.ok{color:var(--b);font-weight:600}
-.bad{color:var(--r);font-weight:600}
-#msg{position:fixed;left:50%;bottom:16px;transform:translateX(-50%);background:#222;color:#fff;padding:10px 16px;border-radius:8px;display:none;max-width:90%}
-.hint{color:var(--m);font-size:12px;margin-top:6px}
+body{margin:0;background:#EAF2F8;font-family:Inter,-apple-system,"Segoe UI",Roboto,Arial,sans-serif;color:#0F1C2B;-webkit-text-size-adjust:100%}
+.app{max-width:480px;min-height:100vh;margin:0 auto;background:#F5F9FC;display:flex;flex-direction:column}
+header{background:#0369A1;color:#fff;padding:20px 20px 16px}
+header h1{margin:0;font-size:18px;font-weight:700}
+header p{margin:2px 0 0;font-size:13px;opacity:.88}
+main{flex:1;padding:16px 16px 96px}
+.tab{display:none;flex-direction:column;gap:14px}
+.tab.on{display:flex}
+.card{background:#fff;border:1px solid #D6E4EE;border-radius:16px;padding:16px;display:flex;flex-direction:column;gap:10px}
+.card h2{margin:0;font-size:16px;font-weight:700}
+.status{display:flex;align-items:center;gap:10px;font-size:22px;font-weight:700}
+.dot{width:12px;height:12px;border-radius:6px;background:#94A3B8;flex:none}
+.sub{font-size:14px;color:#475B6B}
+.grid2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.tile{background:#F0F7FC;border-radius:10px;padding:10px 12px;min-width:0}
+.tile small{display:block;font-size:12px;color:#56697A}
+.tile b{display:block;font-size:15px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ok{color:#0369A1}.bad{color:#A8322A}
+.rows{background:#fff;border:1px solid #D6E4EE;border-radius:16px;padding:6px 16px}
+.row{display:flex;justify-content:space-between;gap:12px;padding:12px 0;border-bottom:1px solid #EAF1F6;font-size:14px}
+.row:last-child{border-bottom:0}
+.row span:first-child{color:#56697A}.row span:last-child{font-weight:600;text-align:right;word-break:break-all}
+button{font:inherit;cursor:pointer}
+.btn{height:52px;border:0;border-radius:14px;background:#0369A1;color:#fff;font-size:16px;font-weight:600;width:100%}
+.btn:active{background:#075985}
+.btn.out{background:#fff;border:1px solid #C9DCEA;color:#0369A1;height:44px;font-size:14px}
+.btn.red{background:#fff;border:1px solid #E3B8B4;color:#A8322A}
+label{font-size:14px;font-weight:600;color:#475B6B}
+input[type=text],input[type=password]{height:48px;padding:0 14px;border:1px solid #C9DCEA;border-radius:12px;background:#fff;font:inherit;font-size:16px;color:#0F1C2B;width:100%;min-width:0}
+input:focus{outline:2px solid #0369A1;outline-offset:1px}
+.field{display:flex;flex-direction:column;gap:6px;min-width:0}
+.nets{background:#fff;border:1px solid #D6E4EE;border-radius:16px;overflow:hidden}
+.net{width:100%;min-height:56px;padding:0 16px;border:0;border-bottom:1px solid #EAF1F6;background:#fff;display:flex;align-items:center;gap:12px;text-align:left;color:#0F1C2B}
+.net:last-child{border-bottom:0}
+.net.sel{background:#E0F2FE}
+.radio{width:20px;height:20px;border-radius:10px;border:2px solid #B6C9D8;flex:none;display:flex;align-items:center;justify-content:center}
+.net.sel .radio{border-color:#0369A1}
+.net.sel .radio:after{content:"";width:10px;height:10px;border-radius:5px;background:#0369A1}
+.net .nm{flex:1;min-width:0}.net .nm b{display:block;font-size:15px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.net .nm small{font-size:12px;color:#56697A}
+.net .lv{font-size:13px;font-weight:600;color:#0369A1}.net .lv.weak{color:#8A5A00}
+.empty{padding:16px;font-size:14px;color:#56697A}
+.hint{font-size:13px;color:#56697A;line-height:1.5}
+.head{display:flex;align-items:center;justify-content:space-between}
+.head .btn.out{width:auto;padding:0 14px;height:36px;font-size:13px}
+.sl{display:flex;flex-direction:column;gap:4px}
+.sl .t{display:flex;justify-content:space-between;font-size:14px}.sl .t b{color:#0369A1}
+input[type=range]{width:100%;height:28px;margin:0;accent-color:#0369A1}
+.seg{display:grid;background:#EAF2F8;border-radius:12px;padding:4px;gap:4px}
+.seg button{height:40px;border:0;border-radius:9px;background:transparent;color:#56697A;font-size:14px;font-weight:600}
+.seg button.on{background:#fff;color:#0369A1}
+nav{position:fixed;left:0;right:0;bottom:0;background:#fff;border-top:1px solid #D6E4EE}
+nav div{max-width:480px;margin:0 auto;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));padding:8px 8px 14px}
+nav button{border:0;background:none;display:flex;flex-direction:column;align-items:center;gap:4px;padding:8px 0;color:#56697A;font-size:12px;font-weight:500}
+nav button.on{color:#0369A1;font-weight:600}
+nav svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+#msg{position:fixed;left:50%;bottom:92px;transform:translateX(-50%);background:#0F1C2B;color:#fff;padding:10px 16px;border-radius:10px;font-size:14px;display:none;max-width:90%;text-align:center}
 </style>
 </head>
 <body>
-<header><b>NurseCall</b><small id="host"></small></header>
+<div class="app">
+<header><h1 id="ttl">NurseCall</h1><p id="hsub">-</p></header>
 <main>
-<section>
-<h2>Status</h2>
-<div class="row"><span>VoIP</span><span id="sReg">-</span></div>
-<div class="row"><span>Panggilan</span><span id="sCall">-</span></div>
-<div class="row"><span>Wi-Fi</span><span id="sWifi">-</span></div>
-<div class="row"><span>Alamat IP</span><span id="sIp">-</span></div>
-<div class="row"><span>Firmware</span><span id="sVer">-</span></div>
-<div class="two"><button onclick="act('call')">Tes Panggil</button><button class="alt" onclick="act('hangup')">Tutup</button></div>
+
+<section class="tab on" id="t-home">
+<div class="card">
+<div class="status"><span class="dot" id="dot"></span><span id="st">Memuat...</span></div>
+<div class="sub" id="stsub"></div>
+<div class="grid2">
+<div class="tile"><small>VoIP</small><b id="tVoip">-</b></div>
+<div class="tile"><small>MQTT</small><b id="tMqtt">-</b></div>
+<div class="tile"><small>Wi-Fi</small><b id="tWifi">-</b></div>
+<div class="tile"><small>Sinyal</small><b id="tSig">-</b></div>
+</div>
+</div>
+<div class="grid2">
+<button class="btn" onclick="act('call')">Tes Panggil</button>
+<button class="btn red" onclick="act('hangup')">Tutup</button>
+</div>
+<div class="rows">
+<div class="row"><span>IP server</span><span id="rSrv">-</span></div>
+<div class="row"><span>ID kamar</span><span id="rRoom">-</span></div>
+<div class="row"><span>Alamat IP</span><span id="rIp">-</span></div>
+<div class="row"><span>Codec</span><span id="rCodec">-</span></div>
+<div class="row"><span>Firmware</span><span id="rVer">-</span></div>
+</div>
 </section>
 
-<section>
-<h2>Wi-Fi</h2>
-<label>Pilih jaringan</label>
-<div class="two"><select id="ssidSel" onchange="if(this.value)$('ssid').value=this.value"><option value="">Memindai...</option></select><button class="alt" onclick="scanWifi(1)">Pindai ulang</button></div>
-<label>Nama jaringan (SSID)</label>
-<input id="ssid" autocomplete="off" placeholder="pilih di atas atau ketik manual">
-<label>Password Wi-Fi</label>
-<input id="wpass" type="password">
-<button onclick="saveWifi()">Simpan &amp; Restart</button>
-<div class="hint">Perangkat akan restart dan tersambung ke jaringan ini.</div>
+<section class="tab" id="t-wifi">
+<div class="head"><label>Pilih jaringan</label><button class="btn out" id="scanBtn" onclick="scan(1)">Pindai ulang</button></div>
+<div class="nets" id="nets"><div class="empty">Memindai...</div></div>
+<div class="field"><label for="ssid">Nama jaringan (SSID)</label><input type="text" id="ssid" autocomplete="off" autocapitalize="off" placeholder="Pilih di atas atau ketik manual"></div>
+<div class="field"><label for="wpass">Password Wi-Fi</label><input type="password" id="wpass"></div>
+<div class="grid2">
+<div class="field"><label for="server">IP server</label><input type="text" id="server" inputmode="decimal" autocomplete="off"></div>
+<div class="field"><label for="room">ID kamar</label><input type="text" id="room" inputmode="numeric" autocomplete="off"></div>
+</div>
+<button class="btn" onclick="saveWifi()">Simpan &amp; Sambungkan</button>
+<div class="hint">Perangkat akan restart dan tersambung ke jaringan ini. Kalau gagal tersambung, mode setup ini muncul lagi otomatis.</div>
 </section>
 
-<section>
-<h2>VoIP</h2>
-<label>IP server</label><input id="SIP_SERVER" placeholder="192.168.1.57">
-<label>Nomor ekstensi</label><input id="SIP_USER" placeholder="102">
-<label>Password ekstensi</label><input id="SIP_PASS" type="password" placeholder="(tidak diubah)">
-<label>Nomor tujuan panggilan</label><input id="SIP_DIAL" placeholder="100">
-<label>Codec</label>
-<select id="CODEC"><option value="g722">G.722 (jernih)</option><option value="pcmu">G.711u</option></select>
-<button onclick="save('sip')">Simpan</button>
-</section>
-
-<section>
+<section class="tab" id="t-mixer">
+<div class="card">
 <h2>Mixer</h2>
-<label>Gain speaker <span class="rv" id="vSPK_GAIN"></span></label><input id="SPK_GAIN" type="range" min="0" max="31">
-<label>Volume speaker <span class="rv" id="vSPK_VOL"></span></label><input id="SPK_VOL" type="range" min="30" max="80">
-<label>Volume mic <span class="rv" id="vMIC_VOL"></span></label><input id="MIC_VOL" type="range" min="30" max="100">
-<label>Gain mic <span class="rv" id="vMIC_GAIN"></span></label><input id="MIC_GAIN" type="range" min="0" max="31">
+<div class="sl"><div class="t"><label for="SPK_GAIN">Gain speaker</label><b id="vSPK_GAIN"></b></div><input type="range" id="SPK_GAIN" min="0" max="31"></div>
+<div class="sl"><div class="t"><label for="SPK_VOL">Volume speaker</label><b id="vSPK_VOL"></b></div><input type="range" id="SPK_VOL" min="0" max="120"></div>
+<div class="sl"><div class="t"><label for="MIC_VOL">Volume mic</label><b id="vMIC_VOL"></b></div><input type="range" id="MIC_VOL" min="0" max="120"></div>
+<div class="sl"><div class="t"><label for="MIC_GAIN">Gain mic</label><b id="vMIC_GAIN"></b></div><input type="range" id="MIC_GAIN" min="0" max="31"></div>
+<label>Codec</label>
+<div class="seg" id="segCodec" style="grid-template-columns:repeat(2,minmax(0,1fr))"><button data-v="g722">G.722 (HD)</button><button data-v="pcmu">G.711</button></div>
 <label>Peredam echo</label>
-<select id="AEC_MODE"><option value="0">Standar</option><option value="1">Ramah bicara bersamaan</option><option value="2">Paling longgar</option></select>
-<label>Peredam noise</label>
-<select id="NS_LEVEL"><option value="-1">Mati</option><option value="0">Rendah</option><option value="1">Sedang</option><option value="2">Tinggi</option><option value="3">Sangat tinggi</option></select>
-<button onclick="save('mixer')">Simpan</button>
+<div class="seg" id="segAec" style="grid-template-columns:repeat(3,minmax(0,1fr))"><button data-v="0">Ringan</button><button data-v="1">Sedang</button><button data-v="2">Kuat</button></div>
 <div class="hint">Disarankan diubah saat tidak ada panggilan.</div>
+<button class="btn" onclick="saveMixer()">Simpan Mixer</button>
+</div>
+<div class="card">
+<h2>Sistem</h2>
+<button class="btn red" onclick="reboot()">Restart Perangkat</button>
+</div>
 </section>
 
-<section>
-<h2>Sistem</h2>
-<button class="red" onclick="reboot()">Restart Perangkat</button>
-</section>
 </main>
-<div id="msg"></div>
+</div>
+<nav><div>
+<button class="on" data-t="home"><svg viewBox="0 0 24 24"><path d="M3 11l9-7 9 7v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/></svg>Beranda</button>
+<button data-t="wifi"><svg viewBox="0 0 24 24"><path d="M2 8.5a15 15 0 0 1 20 0M5 12a10 10 0 0 1 14 0M8.5 15.5a5 5 0 0 1 7 0"/><circle cx="12" cy="19" r="1"/></svg>Wi-Fi</button>
+<button data-t="mixer"><svg viewBox="0 0 24 24"><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/></svg>Mixer</button>
+</div></nav>
+<div id="msg" role="status"></div>
 <script>
-var $=function(i){return document.getElementById(i)},cfgLoaded=false,pw='';
+var $=function(i){return document.getElementById(i)},cfg=null,codec='g722',aec='2',ns='1';
 var SL=['SPK_GAIN','SPK_VOL','MIC_VOL','MIC_GAIN'];
+var TITLES={home:['NurseCall',''],wifi:['Wi-Fi & Server','Mode setup · NC-MANAGER'],mixer:['Mixer','Speaker, mic, codec, dan peredam echo']};
+var hostSub='';
 function toast(t){var m=$('msg');m.textContent=t;m.style.display='block';clearTimeout(m.t);m.t=setTimeout(function(){m.style.display='none'},3500)}
 function post(d){var b=Object.keys(d).map(function(k){return encodeURIComponent(k)+'='+encodeURIComponent(d[k])}).join('&');
-return fetch('/x/nc.cgi',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:b}).then(function(r){return r.json()})}
-function auth(){if(!pw){pw=prompt('Password admin saat ini:')||''}return pw}
-function done(j,okText){if(j.ok){toast(okText||'Tersimpan')}else{if(/password/i.test(j.error))pw='';toast(j.error||'Gagal')}return j}
-function act(a){post({a:a}).then(function(j){done(j,a=='call'?'Memanggil...':'Panggilan ditutup')})}
-function save(kind){var d={a:kind};
-(kind=='sip'?['SIP_SERVER','SIP_USER','SIP_PASS','SIP_DIAL','CODEC']:SL.concat(['AEC_MODE','NS_LEVEL'])).forEach(function(k){d[k]=$(k).value});
-post(d).then(function(j){done(j);if(j.ok)$('SIP_PASS').value=''})}
-function saveWifi(){if(!confirm('Simpan Wi-Fi dan restart perangkat?'))return;
-post({a:'wifi',ssid:$('ssid').value,pass:$('wpass').value}).then(function(j){done(j,'Tersimpan, perangkat restart...')})}
-function reboot(){if(confirm('Restart perangkat?'))post({a:'reboot'}).then(function(j){done(j,'Perangkat restart...')})}
+return fetch('/x/nc.cgi',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:b}).then(function(r){return r.json()}).catch(function(){return {ok:false,error:'Perangkat tidak menjawab'}})}
+function done(j,t){toast(j.ok?(t||'Tersimpan'):(j.error||'Gagal'));return j}
+function show(t){document.querySelectorAll('.tab').forEach(function(e){e.classList.toggle('on',e.id=='t-'+t)});
+document.querySelectorAll('nav button').forEach(function(b){b.classList.toggle('on',b.dataset.t==t)});
+$('ttl').textContent=TITLES[t][0];$('hsub').textContent=TITLES[t][1]||hostSub;window.scrollTo(0,0)}
+document.querySelectorAll('nav button').forEach(function(b){b.onclick=function(){show(b.dataset.t)}});
+function seg(id,val){document.querySelectorAll('#'+id+' button').forEach(function(b){b.classList.toggle('on',b.dataset.v==val)})}
+$('segCodec').onclick=function(e){if(e.target.dataset.v){codec=e.target.dataset.v;seg('segCodec',codec)}};
+$('segAec').onclick=function(e){if(e.target.dataset.v){aec=e.target.dataset.v;seg('segAec',aec)}};
 SL.forEach(function(k){$(k).oninput=function(){$('v'+k).textContent=this.value}});
-function refresh(){fetch('/x/nc.cgi').then(function(r){return r.json()}).then(function(s){
-var reg={'1':'<span class="ok">Terdaftar</span>','0':'<span class="bad">Belum terdaftar</span>'};
-$('sReg').innerHTML=s.call=='unconfigured'?'<span class="bad">Belum diatur</span>':(reg[s.registered]||'-');
-$('sCall').textContent={idle:'Siaga',calling:'Memanggil...',active:'Tersambung ('+s.codec+')',unconfigured:'-'}[s.call]||'-';
-$('sWifi').textContent=s.wifi.mode=='setup'?'Mode setup (AP)':(s.wifi.ssid||'-')+(s.wifi.rssi?' ('+s.wifi.rssi+' dBm)':'');
-$('sIp').textContent=s.wifi.ip||'-';$('sVer').textContent=s.version||'-';$('host').textContent=s.hostname||'';
-if(!cfgLoaded){cfgLoaded=true;Object.keys(s.cfg).forEach(function(k){var e=$(k);if(e&&k!='SIP_PASS')e.value=s.cfg[k]});
-SL.forEach(function(k){$('v'+k).textContent=$(k).value});if(!s.cfg.HAS_PASS)$('SIP_PASS').placeholder=''}
-}).catch(function(){})}
-function scanWifi(fresh){var l=$('ssidSel');l.innerHTML='<option value="">Memindai...</option>';
+function act(a){post({a:a}).then(function(j){done(j,a=='call'?'Memanggil...':'Panggilan ditutup');refresh()})}
+function saveWifi(){var d={a:'wifi',ssid:$('ssid').value.trim(),pass:$('wpass').value,server:$('server').value.trim(),room:$('room').value.trim()};
+if(!d.ssid)return toast('Pilih atau ketik nama jaringan');if(d.pass.length<8)return toast('Password Wi-Fi minimal 8 karakter');
+if(!d.server)return toast('Isi IP server');if(!/^[0-9]+$/.test(d.room))return toast('ID kamar harus angka');
+if(!confirm('Simpan dan restart perangkat?'))return;post(d).then(function(j){done(j,'Tersimpan, perangkat restart...')})}
+function saveMixer(){var d={a:'mixer',CODEC:codec,AEC_MODE:aec,NS_LEVEL:ns};SL.forEach(function(k){d[k]=$(k).value});post(d).then(function(j){done(j,'Mixer tersimpan')})}
+function reboot(){if(confirm('Restart perangkat?'))post({a:'reboot'}).then(function(j){done(j,'Perangkat restart...')})}
+function lvl(dbm){return dbm>-60?['Kuat','']:dbm>-72?['Sedang','']:['Lemah','weak']}
+function scan(fresh){var l=$('nets'),btn=$('scanBtn');btn.textContent='Memindai...';
 fetch('/x/api.cgi?action='+(fresh?'scan_networks':'scan_cached')).then(function(r){return r.json()}).then(function(j){
-var seen={},n=0;l.innerHTML='<option value="">- pilih jaringan -</option>';
-(j.networks||[]).sort(function(a,b){return (b.signal||-999)-(a.signal||-999)}).forEach(function(x){if(!x.ssid||seen[x.ssid])return;seen[x.ssid]=1;n++;
-var o=document.createElement('option');o.value=x.ssid;o.textContent=x.ssid+(x.signal?' ('+x.signal+' dBm)':'');l.appendChild(o)});
-if(!n)l.innerHTML='<option value="">Tidak ada jaringan, ketik manual</option>'}).catch(function(){l.innerHTML='<option value="">Gagal memindai, ketik manual</option>'})}
-scanWifi(0);
-refresh();setInterval(refresh,3000);
+var seen={},list=[];(j.networks||[]).sort(function(a,b){return (b.signal||-999)-(a.signal||-999)}).forEach(function(n){if(n.ssid&&!seen[n.ssid]){seen[n.ssid]=1;list.push(n)}});
+l.innerHTML='';if(!list.length){l.innerHTML='<div class="empty">Tidak ada jaringan, ketik manual di bawah.</div>'}
+list.forEach(function(n){var b=document.createElement('button');b.className='net'+(n.ssid==$('ssid').value?' sel':'');b.type='button';
+var v=lvl(n.signal),s1=document.createElement('span'),nm=document.createElement('span'),t=document.createElement('b'),sm=document.createElement('small'),lv=document.createElement('span');
+s1.className='radio';nm.className='nm';t.textContent=n.ssid;sm.textContent=(n.security||'')+(n.signal?' · '+n.signal+' dBm':'');lv.className='lv '+v[1];lv.textContent=v[0];
+nm.appendChild(t);nm.appendChild(sm);b.appendChild(s1);b.appendChild(nm);b.appendChild(lv);
+b.onclick=function(){$('ssid').value=n.ssid;document.querySelectorAll('.net').forEach(function(x){x.classList.remove('sel')});b.classList.add('sel');$('wpass').focus()};l.appendChild(b)})
+}).catch(function(){l.innerHTML='<div class="empty">Gagal memindai, ketik manual di bawah.</div>'}).then(function(){btn.textContent='Pindai ulang'})}
+function refresh(){fetch('/x/nc.cgi').then(function(r){return r.json()}).then(function(s){
+var c=s.cfg||{},setup=s.wifi.mode=='setup';if(!c.SIP_SERVER||!c.SIP_USER)s.call='unconfigured';else if(!s.call)s.call='idle';var conf=s.call!='unconfigured';
+var st={idle:['#17A34A','Siaga','Siap menerima dan melakukan panggilan'],calling:['#D97706','Memanggil...','Menghubungi perawat'],
+ringing:['#D97706','Panggilan masuk','Diangkat otomatis'],active:['#0369A1','Tersambung','Panggilan berlangsung ('+(s.codec||'')+')'],
+unconfigured:['#94A3B8','Belum diatur','Isi IP server dan ID kamar di menu Wi-Fi']}[s.call]||['#94A3B8','-',''];
+if(setup&&s.call!='active'&&s.call!='calling')st=[st[0],conf?'Mode setup':'Belum diatur','Perangkat dalam mode setup (NC-MANAGER)'];
+$('dot').style.background=st[0];$('st').textContent=st[1];$('stsub').textContent=st[2];
+$('tVoip').innerHTML=s.registered=='1'?'<span class="ok">Terdaftar</span>':'<span class="bad">Belum</span>';
+$('tMqtt').innerHTML=s.mqtt=='1'?'<span class="ok">Tersambung</span>':'<span class="bad">Putus</span>';
+$('tWifi').textContent=(setup?s.wifi.saved:s.wifi.ssid)||'-';$('tSig').textContent=s.wifi.rssi?s.wifi.rssi+' dBm':'-';
+$('rSrv').textContent=c.SIP_SERVER||'-';$('rRoom').textContent=c.SIP_USER||'-';$('rIp').textContent=s.wifi.ip||'-';
+$('rCodec').textContent=c.CODEC=='pcmu'?'G.711':'G.722 (HD)';$('rVer').textContent=s.version||'-';
+hostSub=(c.SIP_USER?'Kamar '+c.SIP_USER+' · ':'')+(s.hostname||'');if($('t-home').classList.contains('on'))$('hsub').textContent=hostSub;
+if(!cfg){cfg=c;$('server').value=c.SIP_SERVER||'';$('room').value=c.SIP_USER||'';if(!$('ssid').value)$('ssid').value=s.wifi.saved||'';
+SL.forEach(function(k){$(k).value=c[k];$('v'+k).textContent=c[k]});codec=c.CODEC||'g722';aec=c.AEC_MODE||'2';ns=c.NS_LEVEL||'1';seg('segCodec',codec);seg('segAec',aec)}
+}).catch(function(){})}
+refresh();setInterval(refresh,3000);scan(0);
 </script>
 </body>
 </html>
