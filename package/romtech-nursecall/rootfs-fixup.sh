@@ -47,8 +47,8 @@ if [ -f "$S38" ]; then
 fi
 
 if [ -f "$BTN" ]; then
-	sed -i '/^KEY_ENTER TIMED_FIRE 0.1 /d; /^KEY_ENTER TIMED 0.1 /d' "$BTN"
-	printf '\n## NurseCall: short press calls / hangs up\nKEY_ENTER TIMED 0.1 /usr/sbin/nc-button toggle\n' >>"$BTN"
+	sed -i '/^KEY_ENTER /d' "$BTN"
+	printf '\n## NurseCall\nKEY_ENTER TIMED 0.1 /usr/sbin/nc-button toggle\nKEY_ENTER TIMED 10 /sbin/wlan reset;reboot\n' >>"$BTN"
 fi
 
 [ -f "$TARGET/etc/nursecall.conf" ] || install -m 0600 "$FILES/nursecall.conf" "$TARGET/etc/nursecall.conf"
