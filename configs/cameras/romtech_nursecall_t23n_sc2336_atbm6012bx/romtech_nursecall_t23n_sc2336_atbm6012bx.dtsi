@@ -1,4 +1,4 @@
-// Galayou G7 (T23N, SC2336, ATBM6012BX) per-board GPIO definitions.
+// Romtech NurseCall (EyeSec T23N): call button on PB18.
 // Injected into the kernel 4.4+ device tree; ignored on 3.10.
 
 #include <dt-bindings/gpio/gpio.h>
@@ -30,7 +30,7 @@
 		reset {
 			label = "reset";
 			linux,code = <KEY_ENTER>;
-			gpios = <&gpa 14 GPIO_ACTIVE_LOW INGENIC_GPIO_PULLUP>;
+			gpios = <&gpb 18 GPIO_ACTIVE_LOW INGENIC_GPIO_PULLUP>;
 		};
 	};
 };
