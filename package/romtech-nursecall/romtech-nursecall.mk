@@ -31,6 +31,8 @@ define ROMTECH_NURSECALL_INSTALL_TARGET_CMDS
 	$(INSTALL) -D -m 0644 $(ROMTECH_NURSECALL_PKGDIR)/files/sounds/emergency.wav $(TARGET_DIR)/usr/share/nursecall/emergency.wav
 	$(INSTALL) -D -m 0644 $(ROMTECH_NURSECALL_PKGDIR)/files/sounds/infus.wav $(TARGET_DIR)/usr/share/nursecall/infus.wav
 	$(INSTALL) -D -m 0644 $(ROMTECH_NURSECALL_PKGDIR)/files/sounds/respond.wav $(TARGET_DIR)/usr/share/nursecall/respond.wav
+	$(INSTALL) -D -m 0644 $(ROMTECH_NURSECALL_PKGDIR)/files/sounds/startup.wav $(TARGET_DIR)/usr/share/nursecall/startup.wav
+	$(INSTALL) -D -m 0644 $(ROMTECH_NURSECALL_PKGDIR)/files/sounds/busy.wav $(TARGET_DIR)/usr/share/nursecall/busy.wav
 	$(INSTALL) -D -m 0755 $(ROMTECH_NURSECALL_PKGDIR)/files/S96nc-wifiwatch $(TARGET_DIR)/etc/init.d/S96nc-wifiwatch
 endef
 

@@ -181,6 +181,8 @@ typedef struct {
     int  in_ok_len, in_acked, in_retx;
     long long in_next;
     int  in_cseq;
+    unsigned inv_branch;     /* Via branch of our pending INVITE (for CANCEL) */
+    int  inv_cseq;
 } sip_state_t;
 
 static sip_state_t g_state;
@@ -308,6 +310,8 @@ static void sip_invite(sip_state_t *s) {
 #endif
         RTP_PTIME);
 
+    s->inv_branch = (unsigned)rand();
+    s->inv_cseq = s->cseq;
     int n = snprintf(msg, sizeof(msg),
         "INVITE sip:%s@%s SIP/2.0\r\n"
         "Via: SIP/2.0/UDP %s:%d;branch=z9hG4bK%08x;rport\r\n"
@@ -323,7 +327,7 @@ static void sip_invite(sip_state_t *s) {
         "\r\n"
         "%s",
         s->dial, s->server,
-        s->local_ip, s->local_sip_port, rand(),
+        s->local_ip, s->local_sip_port, s->inv_branch,
         s->username, s->server, s->from_tag,
         s->dial, s->server,
         s->call_id,
@@ -337,7 +341,7 @@ static void sip_invite(sip_state_t *s) {
     printf("[SIP] INVITE sent to %s@%s\n", s->dial, s->server);
 }
 
-static void sip_ack(sip_state_t *s) {
+static void sip_ack_branch(sip_state_t *s, unsigned branch) {
     char msg[MAX_SIP_MSG];
 
     int n = snprintf(msg, sizeof(msg),
@@ -351,7 +355,7 @@ static void sip_ack(sip_state_t *s) {
         "Content-Length: 0\r\n"
         "\r\n",
         s->dial, s->server,
-        s->local_ip, s->local_sip_port, rand(),
+        s->local_ip, s->local_sip_port, branch,
         s->username, s->server, s->from_tag,
         s->dial, s->server,
         s->to_tag[0] ? ";tag=" : "", s->to_tag,
@@ -361,6 +365,30 @@ static void sip_ack(sip_state_t *s) {
     struct sockaddr_in dest = sip_server_addr(s);
     sip_send(s, msg, n, &dest);
     printf("[SIP] ACK sent\n");
+}
+
+static void sip_ack(sip_state_t *s) { sip_ack_branch(s, (unsigned)rand()); }
+
+static void sip_cancel(sip_state_t *s) {
+    char msg[MAX_SIP_MSG];
+    int n = snprintf(msg, sizeof(msg),
+        "CANCEL sip:%s@%s SIP/2.0\r\n"
+        "Via: SIP/2.0/UDP %s:%d;branch=z9hG4bK%08x;rport\r\n"
+        "From: <sip:%s@%s>;tag=%s\r\n"
+        "To: <sip:%s@%s>\r\n"
+        "Call-ID: %s\r\n"
+        "CSeq: %d CANCEL\r\n"
+        "Max-Forwards: 70\r\n"
+        "Content-Length: 0\r\n"
+        "\r\n",
+        s->dial, s->server,
+        s->local_ip, s->local_sip_port, s->inv_branch,
+        s->username, s->server, s->from_tag,
+        s->dial, s->server,
+        s->call_id, s->inv_cseq);
+    struct sockaddr_in dest = sip_server_addr(s);
+    sip_send(s, msg, n, &dest);
+    printf("[SIP] CANCEL sent\n");
 }
 
 static void sip_bye(sip_state_t *s) {
@@ -1119,6 +1147,9 @@ static void write_state(sip_state_t *s) {
 }
 
 static void start_audio(sip_state_t *s) {
+#ifdef USE_IMP
+    play_stop();
+#endif
     if (audio_open(s) == 0) {
         pthread_t mic_tid, spk_tid;
         pthread_create(&mic_tid, NULL, mic_thread, s);
@@ -1167,6 +1198,9 @@ static void sip_decline(sip_state_t *s) {
     s->ringing = 0;
     printf("[SIP] Incoming call declined\n");
     write_state(s);
+#ifdef USE_IMP
+    play_tone(TONE_BYE, 0);
+#endif
 }
 
 /* BYE for a call we answered: our identity is the INVITE's To, theirs its From */
@@ -1241,6 +1275,11 @@ static void handle_sip_message(sip_state_t *s, char *msg, int len,
                     sip_ack(s);
                     return;
                 }
+                if (!s->calling) {                 /* answered after we hung up */
+                    sip_ack(s);
+                    sip_bye(s);
+                    return;
+                }
                 parse_sdp_rtp(s, msg);
                 sip_ack(s);
                 s->calling = 0;
@@ -1258,9 +1297,13 @@ static void handle_sip_message(sip_state_t *s, char *msg, int len,
             char *cseq = sip_get_header(msg, "CSeq");
             if (cseq && strstr(cseq, "INVITE")) {
                 printf("[SIP] Call failed (%d)\n", code);
-                sip_ack(s);
+                sip_ack_branch(s, s->inv_branch);
                 s->calling = 0;
                 write_state(s);
+#ifdef USE_IMP
+                if (code == 486 || code == 600 || code == 603) play_busy_prompt();
+                else play_tone(TONE_BYE, 0);
+#endif
             } else if (cseq && strstr(cseq, "REGISTER") && code != 401 && code != 407) {
                 printf("[SIP] Registration failed (%d)\n", code);
                 s->registered = 0;
@@ -1299,6 +1342,9 @@ static void handle_sip_message(sip_state_t *s, char *msg, int len,
         s->ringing = 1;
         s->answer_at = g_auto_answer_ms >= 0 ? now_ms() + g_auto_answer_ms : 0;
         write_state(s);
+#ifdef USE_IMP
+        play_tone(TONE_RING_IN, 0);
+#endif
     }
     else if (strncmp(msg, "CANCEL ", 7) == 0) {
         char cid[128];
@@ -1310,6 +1356,9 @@ static void handle_sip_message(sip_state_t *s, char *msg, int len,
             s->ringing = 0;
             printf("[SIP] Incoming call cancelled\n");
             write_state(s);
+#ifdef USE_IMP
+            play_tone(TONE_BYE, 0);
+#endif
         }
     }
     else if (strncmp(msg, "ACK ", 4) == 0) {
@@ -1327,6 +1376,9 @@ static void handle_sip_message(sip_state_t *s, char *msg, int len,
             s->incoming = 0;
             audio_close(s);
             write_state(s);
+#ifdef USE_IMP
+            play_tone(TONE_BYE, 150);
+#endif
         }
     }
 }
@@ -1349,11 +1401,15 @@ static void call_toggle(sip_state_t *s, int want) {   /* want: 1 call, 0 hangup,
         printf("[BTN] Hanging up...\n");
         if (s->in_call && s->incoming) sip_bye_incoming(s);
         else if (s->in_call) sip_bye(s);
+        else if (s->calling) sip_cancel(s);
         s->incoming = 0;
         s->calling = 0;
         s->in_call = 0;
         audio_close(s);
         write_state(s);
+#ifdef USE_IMP
+        play_tone(TONE_BYE, 150);
+#endif
     } else if (want == 1 && !active) {
 #ifdef USE_IMP
         play_stop();
@@ -1364,6 +1420,9 @@ static void call_toggle(sip_state_t *s, int want) {   /* want: 1 call, 0 hangup,
         s->calling = 1;
         sip_invite(s);
         write_state(s);
+#ifdef USE_IMP
+        play_tone(TONE_CALL_OUT, 0);
+#endif
     }
 }
 
@@ -1602,6 +1661,9 @@ int main(int argc, char *argv[]) {
     pthread_t btn_tid, ctl_tid;
     pthread_create(&ctl_tid, NULL, ctl_thread, s);
     pthread_detach(ctl_tid);
+#ifdef USE_IMP
+    play_boot_prompt();
+#endif
     if (!g_daemon) {
         pthread_create(&btn_tid, NULL, button_thread, s);
         pthread_detach(btn_tid);

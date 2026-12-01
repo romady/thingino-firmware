@@ -728,3 +728,94 @@ static void play_stop(void) {
     g_play_abort = 1;
     for (int i = 0; i < 40 && g_play_busy; i++) usleep(5000);
 }
+
+#ifndef M_PI
+#define M_PI 3.14159265358979323846
+#endif
+/* ---- Call progress tones, same cadences as the ESP32 endpoint ---- */
+enum { TONE_BYE = 1, TONE_RING_IN, TONE_CALL_OUT, TONE_CONFIG };
+static const struct { int f1, f2, on_ms, off_ms, count; const char *name; } g_tones[] = {
+    [TONE_BYE]      = {  500,   0,  200,  400, 3, "hangup" },
+    [TONE_RING_IN]  = {  440, 480,  400,  200, 2, "ring" },
+    [TONE_CALL_OUT] = {  425,   0, 1500, 1000, 5, "ringback" },
+    [TONE_CONFIG]   = { 1200,   0,  100,  100, 4, "setup" },
+};
+static int g_tone_amp = 6000;
+static volatile int g_tone_req, g_tone_delay;
+
+static void tone_send(const int16_t *p, int n) {
+    imp_frame_t fr;
+    memset(&fr, 0, sizeof(fr));
+    fr.bitwidth = 16;
+    fr.soundmode = 1;
+    fr.virAddr = (uint32_t *)p;
+    fr.len = n * 2;
+    AO_SendFrame(0, 0, &fr, IMP_BLOCK);
+}
+
+static void *tone_thread(void *arg) {
+    (void)arg;
+    sip_state_t *s = &g_state;
+    int t = g_tone_req;
+    if (g_tone_delay > 0) usleep(g_tone_delay * 1000);
+    const int rate = g_dev_rate, frm = g_frm;
+    int16_t buf[IMP_FRM_MAX];
+    double w1 = 2.0 * M_PI * g_tones[t].f1 / rate, w2 = 2.0 * M_PI * g_tones[t].f2 / rate;
+    long idx = 0;
+    int on = g_tones[t].on_ms * rate / 1000, off = g_tones[t].off_ms * rate / 1000;
+    int cycle = on + off, beeps = 0;
+    printf("[TONE] %s\n", g_tones[t].name);
+    while (!g_play_abort) {
+        if (t == TONE_CALL_OUT) {
+            if (!s->calling || s->in_call) break;
+        } else if (s->in_call && t != TONE_RING_IN) {
+            break;
+        }
+        for (int i = 0; i < frm; i++, idx++) {
+            int pos = idx % cycle;
+            double v = 0;
+            if (pos < on) {
+                v = sin(w1 * pos);
+                if (g_tones[t].f2) v = (v + sin(w2 * pos)) / 2;
+            }
+            buf[i] = (int16_t)(v * g_tone_amp);
+        }
+        tone_send(buf, frm);
+        if (idx >= (long)cycle * (beeps + 1)) {
+            beeps++;
+            if (beeps >= g_tones[t].count && t != TONE_CALL_OUT) break;
+        }
+    }
+    memset(buf, 0, sizeof(buf));
+    for (int i = 0; i < g_ao_frmnum + 1 && !g_play_abort && !s->in_call; i++) tone_send(buf, frm);
+    g_play_busy = 0;
+    return NULL;
+}
+
+static void play_tone(int tone, int delay_ms) {
+    play_stop();
+    g_play_abort = 0;
+    g_play_busy = 1;
+    g_tone_req = tone;
+    g_tone_delay = delay_ms;
+    pthread_t t;
+    if (pthread_create(&t, NULL, tone_thread, NULL) != 0) { g_play_busy = 0; return; }
+    pthread_detach(t);
+}
+
+#define SND_DIR "/usr/share/nursecall/"
+static void play_busy_prompt(void) {
+    play_stop();
+    play_prompt(SND_DIR "busy.wav");
+}
+
+static void play_boot_prompt(void) {
+    if (access("/run/portal_mode", F_OK) == 0) {
+        play_tone(TONE_CONFIG, 0);
+        return;
+    }
+    if (access("/run/nc_boot_prompt", F_OK) == 0) return;
+    int fd = open("/run/nc_boot_prompt", O_CREAT | O_WRONLY, 0644);
+    if (fd >= 0) close(fd);
+    play_prompt(SND_DIR "startup.wav");
+}
