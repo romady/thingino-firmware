@@ -101,10 +101,10 @@ nav svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:2;stro
 <div class="field"><label for="ssid">Nama jaringan (SSID)</label><input type="text" id="ssid" autocomplete="off" autocapitalize="off" placeholder="Pilih di atas atau ketik manual"></div>
 <div class="field"><label for="wpass">Password Wi-Fi</label><div style="display:flex;gap:8px"><input type="password" id="wpass" placeholder="Kosongkan untuk memakai password tersimpan"><button class="btn out" type="button" style="width:auto;padding:0 14px;height:48px" onclick="var p=$('wpass');p.type=p.type=='password'?'text':'password';this.textContent=p.type=='password'?'Lihat':'Sembunyi'">Lihat</button></div></div>
 <div class="grid2">
-<div class="field"><label for="server">IP server</label><input type="text" id="server" inputmode="decimal" autocomplete="off"></div>
+<div class="field"><label for="server">IP server</label><input type="text" id="server" inputmode="url" autocapitalize="off" autocorrect="off" spellcheck="false" autocomplete="off" placeholder="192.168.1.10"></div>
 <div class="field"><label for="room">ID kamar</label><input type="text" id="room" inputmode="numeric" autocomplete="off"></div>
 </div>
-<button class="btn" onclick="saveWifi()">Simpan &amp; Sambungkan</button>
+<button class="btn" id="saveBtn" onclick="saveWifi()">Simpan &amp; Sambungkan</button>
 <div class="hint">Perangkat akan restart dan tersambung ke jaringan ini. Kalau gagal tersambung, mode setup ini muncul lagi otomatis.</div>
 </section>
 
@@ -124,7 +124,7 @@ nav svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:2;stro
 </div>
 <div class="card">
 <h2>Sistem</h2>
-<button class="btn red" onclick="reboot()">Restart Perangkat</button>
+<button class="btn red" id="rebootBtn" onclick="reboot()">Restart Perangkat</button>
 </div>
 </section>
 
@@ -151,12 +151,15 @@ function seg(id,val){document.querySelectorAll('#'+id+' button').forEach(functio
 $('segCodec').onclick=function(e){if(e.target.dataset.v){codec=e.target.dataset.v;seg('segCodec',codec)}};
 $('segAec').onclick=function(e){if(e.target.dataset.v){aec=e.target.dataset.v;seg('segAec',aec)}};
 SL.forEach(function(k){$(k).oninput=function(){$('v'+k).textContent=this.value}});
-function saveWifi(){var d={a:'wifi',ssid:$('ssid').value.trim(),pass:$('wpass').value,server:$('server').value.trim(),room:$('room').value.trim()};
+function saveWifi(){var d={a:'wifi',ssid:$('ssid').value.trim(),pass:$('wpass').value,server:$('server').value.trim().replace(/,/g,'.'),room:$('room').value.trim()};
 if(!d.ssid)return toast('Pilih atau ketik nama jaringan');if(d.pass.length&&d.pass.length<8)return toast('Password Wi-Fi minimal 8 karakter');
 if(!d.server)return toast('Isi IP server');if(!/^[0-9]+$/.test(d.room))return toast('ID kamar harus angka');
-if(!confirm('Simpan dan restart perangkat?'))return;post(d).then(function(j){done(j,'Tersimpan, perangkat restart...')})}
+if(!arm('saveBtn','Tekan lagi untuk simpan & restart'))return;$('saveBtn').disabled=true;post(d).then(function(j){done(j,'Tersimpan, perangkat restart...');if(!j.ok)$('saveBtn').disabled=false})}
 function saveMixer(){var d={a:'mixer',CODEC:codec,AEC_MODE:aec,NS_LEVEL:ns};SL.forEach(function(k){d[k]=$(k).value});post(d).then(function(j){done(j,'Mixer tersimpan')})}
-function reboot(){if(confirm('Restart perangkat?'))post({a:'reboot'}).then(function(j){done(j,'Perangkat restart...')})}
+function reboot(){if(arm('rebootBtn','Tekan lagi untuk restart'))post({a:'reboot'}).then(function(j){done(j,'Perangkat restart...')})}
+function arm(id,txt){var b=$(id);if(b.dataset.armed){clearTimeout(b.tm);b.textContent=b.dataset.orig;delete b.dataset.armed;return true}
+b.dataset.orig=b.textContent;b.dataset.armed=1;b.textContent=txt;b.tm=setTimeout(function(){b.textContent=b.dataset.orig;delete b.dataset.armed},4000);return false}
+$('server').oninput=function(){var v=this.value.replace(/,/g,'.');if(v!=this.value)this.value=v};
 function lvl(dbm){return dbm>-60?['Kuat','']:dbm>-72?['Sedang','']:['Lemah','weak']}
 var scanning=0;
 function render(j){var l=$('nets'),seen={},list=[];(j.networks||[]).sort(function(a,b){return (b.signal||-999)-(a.signal||-999)}).forEach(function(n){if(n.ssid&&!seen[n.ssid]){seen[n.ssid]=1;list.push(n)}});
