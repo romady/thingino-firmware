@@ -47,9 +47,10 @@ button.red{background:var(--r)}
 
 <section>
 <h2>Wi-Fi</h2>
+<label>Pilih jaringan</label>
+<div class="two"><select id="ssidSel" onchange="if(this.value)$('ssid').value=this.value"><option value="">Memindai...</option></select><button class="alt" onclick="scanWifi(1)">Pindai ulang</button></div>
 <label>Nama jaringan (SSID)</label>
-<input id="ssid" list="ssids" autocomplete="off">
-<datalist id="ssids"></datalist>
+<input id="ssid" autocomplete="off" placeholder="pilih di atas atau ketik manual">
 <label>Password Wi-Fi</label>
 <input id="wpass" type="password">
 <button onclick="saveWifi()">Simpan &amp; Restart</button>
@@ -83,7 +84,7 @@ button.red{background:var(--r)}
 
 <section>
 <h2>Sistem</h2>
-<label>Password admin baru</label><input id="newpw" type="password">
+<label>Password admin baru (untuk SSH)</label><input id="newpw" type="password">
 <button class="alt" onclick="setPw()">Ganti Password</button>
 <button class="red" onclick="reboot()">Restart Perangkat</button>
 </section>
@@ -95,16 +96,16 @@ var SL=['SPK_GAIN','SPK_VOL','MIC_VOL','MIC_GAIN'];
 function toast(t){var m=$('msg');m.textContent=t;m.style.display='block';clearTimeout(m.t);m.t=setTimeout(function(){m.style.display='none'},3500)}
 function post(d){var b=Object.keys(d).map(function(k){return encodeURIComponent(k)+'='+encodeURIComponent(d[k])}).join('&');
 return fetch('/x/nc.cgi',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:b}).then(function(r){return r.json()})}
-function auth(){if(!pw){pw=prompt('Password admin perangkat:')||''}return pw}
+function auth(){if(!pw){pw=prompt('Password admin saat ini:')||''}return pw}
 function done(j,okText){if(j.ok){toast(okText||'Tersimpan')}else{if(/password/i.test(j.error))pw='';toast(j.error||'Gagal')}return j}
 function act(a){post({a:a}).then(function(j){done(j,a=='call'?'Memanggil...':'Panggilan ditutup')})}
-function save(kind){var d={a:kind,auth:auth()};
+function save(kind){var d={a:kind};
 (kind=='sip'?['SIP_SERVER','SIP_USER','SIP_PASS','SIP_DIAL','CODEC']:SL.concat(['AEC_MODE','NS_LEVEL'])).forEach(function(k){d[k]=$(k).value});
 post(d).then(function(j){done(j);if(j.ok)$('SIP_PASS').value=''})}
 function saveWifi(){if(!confirm('Simpan Wi-Fi dan restart perangkat?'))return;
-post({a:'wifi',auth:auth(),ssid:$('ssid').value,pass:$('wpass').value}).then(function(j){done(j,'Tersimpan, perangkat restart...')})}
+post({a:'wifi',ssid:$('ssid').value,pass:$('wpass').value}).then(function(j){done(j,'Tersimpan, perangkat restart...')})}
 function setPw(){post({a:'password',auth:auth(),new:$('newpw').value}).then(function(j){if(j.ok){pw=$('newpw').value;$('newpw').value=''}done(j,'Password diganti')})}
-function reboot(){if(confirm('Restart perangkat?'))post({a:'reboot',auth:auth()}).then(function(j){done(j,'Perangkat restart...')})}
+function reboot(){if(confirm('Restart perangkat?'))post({a:'reboot'}).then(function(j){done(j,'Perangkat restart...')})}
 SL.forEach(function(k){$(k).oninput=function(){$('v'+k).textContent=this.value}});
 function refresh(){fetch('/x/nc.cgi').then(function(r){return r.json()}).then(function(s){
 var reg={'1':'<span class="ok">Terdaftar</span>','0':'<span class="bad">Belum terdaftar</span>'};
@@ -115,7 +116,13 @@ $('sIp').textContent=s.wifi.ip||'-';$('sVer').textContent=s.version||'-';$('host
 if(!cfgLoaded){cfgLoaded=true;Object.keys(s.cfg).forEach(function(k){var e=$(k);if(e&&k!='SIP_PASS')e.value=s.cfg[k]});
 SL.forEach(function(k){$('v'+k).textContent=$(k).value});if(!s.cfg.HAS_PASS)$('SIP_PASS').placeholder=''}
 }).catch(function(){})}
-fetch('/x/api.cgi?action=scan_cached').then(function(r){return r.json()}).then(function(j){var l=$('ssids');(j.networks||[]).forEach(function(n){var o=document.createElement('option');o.value=n.ssid;l.appendChild(o)})}).catch(function(){});
+function scanWifi(fresh){var l=$('ssidSel');l.innerHTML='<option value="">Memindai...</option>';
+fetch('/x/api.cgi?action='+(fresh?'scan_networks':'scan_cached')).then(function(r){return r.json()}).then(function(j){
+var seen={},n=0;l.innerHTML='<option value="">- pilih jaringan -</option>';
+(j.networks||[]).sort(function(a,b){return (b.signal||-999)-(a.signal||-999)}).forEach(function(x){if(!x.ssid||seen[x.ssid])return;seen[x.ssid]=1;n++;
+var o=document.createElement('option');o.value=x.ssid;o.textContent=x.ssid+(x.signal?' ('+x.signal+' dBm)':'');l.appendChild(o)});
+if(!n)l.innerHTML='<option value="">Tidak ada jaringan, ketik manual</option>'}).catch(function(){l.innerHTML='<option value="">Gagal memindai, ketik manual</option>'})}
+scanWifi(0);
 refresh();setInterval(refresh,3000);
 </script>
 </body>

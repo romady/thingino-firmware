@@ -122,8 +122,6 @@ case "$action" in
 		;;
 esac
 
-check_auth
-
 case "$action" in
 	sip)
 		load_conf
@@ -168,6 +166,7 @@ case "$action" in
 		reply '{"ok":true,"reboot":true}'
 		;;
 	password)
+		check_auth
 		new="$(form_get new)"
 		[ "${#new}" -ge 6 ] || fail "New password must be at least 6 characters"
 		printf 'root:%s\n' "$new" | chpasswd -c sha512 >/dev/null 2>&1 || fail "Could not change password"

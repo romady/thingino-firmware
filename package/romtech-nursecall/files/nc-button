@@ -1,6 +1,6 @@
 #!/bin/sh
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
-# NurseCall button actions: call | toggle | hangup | answer | respon | darurat | infus | key
+# NurseCall button actions: call | toggle | hangup | answer | respon | darurat | infus | ap | key
 # "key" runs KEY_ACTION from /etc/nursecall.conf (the board's own button).
 
 CONF=/etc/nursecall.conf
@@ -52,8 +52,18 @@ darurat | infus)
 	logger -t nc-button "$a -> ${c}${SIP_USER}_1"
 	nc-mqtt pub "${c}${SIP_USER}_1"
 	;;
+ap)
+	logger -t nc-button "entering setup AP (saved Wi-Fi kept)"
+	(
+		/etc/init.d/S38wpa_supplicant stop
+		touch /run/nc_force_portal
+		/etc/init.d/S38wpa_supplicant start
+		/etc/init.d/S38wpa_supplicant portal_confirmed
+		/etc/init.d/S60uhttpd restart
+	) >/dev/null 2>&1 </dev/null &
+	;;
 *)
-	echo "usage: $0 call|toggle|hangup|answer|respon|darurat|infus|key" >&2
+	echo "usage: $0 call|toggle|hangup|answer|respon|darurat|infus|ap|key" >&2
 	exit 1
 	;;
 esac
