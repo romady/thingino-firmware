@@ -1264,9 +1264,13 @@ int main(int argc, char *argv[]) {
     g_wns = 1;
 #endif
     int opt;
-    while ((opt = getopt(argc, argv, "s:u:p:d:P:R:t:H:a:V:D:G:L:A:i:I:T:e:E:n:q:r:F:Y:X:N:K:W:Z:C:J:M:Sbvh")) != -1) {
+    while ((opt = getopt(argc, argv, "s:u:p:d:P:R:t:H:a:V:D:G:L:A:i:I:T:e:E:n:q:r:F:Y:X:N:K:W:Z:C:J:M:Q:O:Sbvh")) != -1) {
         switch (opt) {
         case 'v': g_verbose = 1; break;
+#ifdef USE_IMP
+        case 'Q': g_dump_path = optarg; break;
+        case 'O': g_ai_ms = atoi(optarg); break;
+#endif
         case 'b': g_daemon = 1; break;
         case 'a': g_spk_amp = atoi(optarg); break;
         case 'D': g_duck_pct = atoi(optarg); break;

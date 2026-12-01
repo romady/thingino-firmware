@@ -104,6 +104,9 @@ static int g_ao_maxq     = 3;     /* -q  max frames queued in AO (latency cap, 2
 static int g_dev_rate    = 16000; /* -r  hardware rate for AI/AO (prudynt uses 16000) */
 static int g_ao_frmnum   = 4;     /* -F  AO driver buffer depth (frames); AO only starts once full */
 static int g_frm;                 /* hardware samples per 20 ms frame */
+static int g_ai_ms = 40;          /* -O  mic frame length in ms (20 or 40); 40 keeps the T23 AEC reference whole */
+static int g_ai_frm;              /* mic samples per frame */
+#define IMP_AI_MAX 640            /* 40 ms at 16 kHz */
 static SpeexResamplerState *g_up, *g_down;   /* 8k->dev (spk), dev->8k (mic) */
 static volatile int g_ao_busy = -1;
 static int g_ref_delay_ms = 0;    /* -Y  delay reference by N ms before AEC (<0: delay mic) */
@@ -118,6 +121,7 @@ static const char *g_aec3_path = "/tmp/aec3d";   /* -J  path of the AEC3 helper 
 static int g_aec3_mode = 1;                      /* -M  AEC3 tuning preset 0..2 */
 static int g_aec3_in = -1, g_aec3_out = -1;      /* pipes to/from helper */
 static pid_t g_aec3_pid = -1;
+static const char *g_dump_path;                  /* -Q  dump raw mic/ref (debug) */
 
 /* Start the AEC3 helper (static glibc C++ program) with pipes on stdin/stdout. */
 static int aec3_start(void) {
@@ -296,7 +300,9 @@ static int imp_audio_init(void) {
     (void)IMPSTEP(AO_SetVol(0, 0, g_spk_vol));
     (void)IMPSTEP(AO_SetGain(0, 0, g_spk_gain));
 
-    imp_io_attr_t ai = { g_dev_rate, 16, 1, 20, g_frm, 1 };
+    if (g_ai_ms != 20) g_ai_ms = 40;
+    g_ai_frm = g_dev_rate * g_ai_ms / 1000;
+    imp_io_attr_t ai = { g_dev_rate, 16, 1, 20, g_ai_frm, 1 };
     imp_ichn_param_t cp = { 20, 0 };
     if (IMPSTEP(AI_SetPubAttr(g_ai_dev, &ai)) || IMPSTEP(AI_Enable(g_ai_dev)) ||
         IMPSTEP(AI_SetChnParam(g_ai_dev, 0, &cp)) || IMPSTEP(AI_EnableChn(g_ai_dev, 0))) {
@@ -417,11 +423,11 @@ static inline int peak16(const int16_t *b, int n) {
 /* ---- mic: AI frame (+ speaker reference) -> AEC -> 8 kHz -> RTP ---- */
 static void *mic_thread(void *arg) {
     sip_state_t *s = (sip_state_t *)arg;
-    int16_t mic[IMP_FRM_MAX], ref[IMP_FRM_MAX], out[IMP_FRM_MAX], tx[RTP_FRM * 2];
+    int16_t mic[IMP_AI_MAX], ref[IMP_AI_MAX], out[IMP_AI_MAX], tx[RTP_FRM * 2];
     int pk_mic = 0, pk_ref = 0, pk_out = 0, cnt = 0;
 
-    printf("[MIC] Thread started (IMP AI dev %d, %d Hz, AEC %s, ref delay %d ms)\n",
-           g_ai_dev, g_dev_rate, g_have_ref ? "on" : "off", g_ref_delay_ms);
+    printf("[MIC] Thread started (IMP AI dev %d, %d Hz, %d ms frames, AEC %s, ref delay %d ms)\n",
+           g_ai_dev, g_dev_rate, g_ai_ms, g_have_ref ? "on" : "off", g_ref_delay_ms);
     memset(dly_buf, 0, sizeof(dly_buf)); dly_pos = 0;
 
     while (s->running && s->in_call) {
@@ -436,14 +442,37 @@ static void *mic_thread(void *arg) {
         if (rc != 0) continue;
 
         int n = frm.len / 2;
-        if (n > g_frm) n = g_frm;
+        if (n > g_ai_frm) n = g_ai_frm;
         memcpy(mic, frm.virAddr, n * 2);
         if (g_have_ref && rfrm.virAddr && rfrm.len >= n * 2)
             memcpy(ref, rfrm.virAddr, n * 2);
         else
             memset(ref, 0, sizeof(ref));
+        {
+            static int shown;
+            if (!shown++)
+                printf("[DIAG] mic len %d bw %d mode %d ts %lld | ref %p len %d bw %d mode %d ts %lld\n",
+                       frm.len, frm.bitwidth, frm.soundmode, (long long)frm.timeStamp,
+                       (void *)rfrm.virAddr, rfrm.len, rfrm.bitwidth, rfrm.soundmode,
+                       (long long)rfrm.timeStamp);
+        }
+        if (g_dump_path) {
+            static FILE *dm, *dr;
+            static int dn;
+            if (!dm) {
+                char p[160];
+                snprintf(p, sizeof(p), "%s.mic", g_dump_path); dm = fopen(p, "wb");
+                snprintf(p, sizeof(p), "%s.ref", g_dump_path); dr = fopen(p, "wb");
+            }
+            if (dm && dr && dn < g_dev_rate * 20) {
+                fwrite(mic, 2, n, dm);
+                if (rfrm.virAddr && rfrm.len > 0) fwrite(rfrm.virAddr, 1, rfrm.len, dr);
+                dn += n;
+                if (dn >= g_dev_rate * 20) { fclose(dm); fclose(dr); dm = dr = (FILE *)1; printf("[DIAG] dump done\n"); }
+            }
+        }
         AI_ReleaseFrame(g_ai_dev, 0, &frm);
-        if (n != g_frm) continue;               /* AEC needs whole frames */
+        if (n != g_ai_frm) continue;            /* AEC needs whole frames */
 
         /* measure echo delay on the raw signals (before any alignment) */
         if (g_verbose && g_have_ref) env_push(mic, ref, n, g_dev_rate / 1000);
@@ -494,17 +523,11 @@ static void *mic_thread(void *arg) {
                 }
             }
         } else {
-            if (g_have_ref) speex_echo_cancellation(g_echo, mic, ref, out);
-            else            memcpy(out, mic, n * 2);
-            speex_preprocess_run(g_pp, out);
-        }
-
-        int txn = n;
-        const int16_t *txp = out;
-        if (s->codec != 9 && g_down) {           /* PCMU: 16 kHz -> 8 kHz */
-            spx_uint32_t inl = n, outl = RTP_FRM * 2;
-            speex_resampler_process_int(g_down, 0, out, &inl, tx, &outl);
-            txn = outl; txp = tx;
+            for (int off = 0; off + g_frm <= n; off += g_frm) {
+                if (g_have_ref) speex_echo_cancellation(g_echo, mic + off, ref + off, out + off);
+                else            memcpy(out + off, mic + off, g_frm * 2);
+                speex_preprocess_run(g_pp, out + off);
+            }
         }
 
         if (g_verbose) {
@@ -512,7 +535,7 @@ static void *mic_thread(void *arg) {
             if (a > pk_mic) pk_mic = a;
             if (b > pk_ref) pk_ref = b;
             if (c > pk_out) pk_out = c;
-            if (++cnt >= 50) {
+            if (++cnt >= 1000 / g_ai_ms) {
                 printf("[LVL] web->spk %5d | spk ref %5d | mic raw %5d -> sent %5d | AO queue %d\n",
                        g_in_peak, pk_ref, pk_mic, pk_out, g_ao_busy);
                 if (g_have_ref && pk_ref > 3000) {
@@ -523,7 +546,16 @@ static void *mic_thread(void *arg) {
             }
         }
 
-        if (txn > 0) rtp_send_frame(s, txp, txn);
+        for (int off = 0; off + g_frm <= n; off += g_frm) {
+            int txn = g_frm;
+            const int16_t *txp = out + off;
+            if (s->codec != 9 && g_down) {       /* PCMU: 16 kHz -> 8 kHz */
+                spx_uint32_t inl = g_frm, outl = RTP_FRM * 2;
+                speex_resampler_process_int(g_down, 0, out + off, &inl, tx, &outl);
+                txn = outl; txp = tx;
+            }
+            if (txn > 0) rtp_send_frame(s, txp, txn);
+        }
     }
     printf("[MIC] Thread stopped\n");
     return NULL;
