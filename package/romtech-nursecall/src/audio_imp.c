@@ -89,6 +89,7 @@ static int (*AO_SetGain)(int, int, int);
 static int (*AO_SendFrame)(int, int, imp_frame_t *, int);
 static int (*AO_QueryChnStat)(int, int, imp_ochn_state_t *);
 static int (*AO_FlushChnBuf)(int, int);
+static int (*AO_ClearChnBuf)(int, int);
 static int (*SYS_Init)(void);
 static int g_sys_init = 0;        /* -S  call IMP_System_Init first */
 
@@ -273,6 +274,7 @@ static int imp_load(void) {
     IMP_SYM(AI_EnableAecRefFrame, "IMP_AI_EnableAecRefFrame");
     IMP_SYM(AO_QueryChnStat,      "IMP_AO_QueryChnStat");
     IMP_SYM(AO_FlushChnBuf,       "IMP_AO_FlushChnBuf");
+    IMP_SYM(AO_ClearChnBuf,       "IMP_AO_ClearChnBuf");
     IMP_SYM(SYS_Init,             "IMP_System_Init");
     return 0;
 }
@@ -398,7 +400,8 @@ static int audio_open(sip_state_t *s) {
     }
     if (g_up)   speex_resampler_reset_mem(g_up);
     if (g_down) speex_resampler_reset_mem(g_down);
-    if (AO_FlushChnBuf) AO_FlushChnBuf(0, 0);
+    if (AO_ClearChnBuf) AO_ClearChnBuf(0, 0);
+    else if (AO_FlushChnBuf) AO_FlushChnBuf(0, 0);
     if (g_g722e) { g722_encoder_destroy(g_g722e); g_g722e = g722_encoder_new(64000, 0); }
     if (g_g722d) { g722_decoder_destroy(g_g722d); g_g722d = g722_decoder_new(64000, 0); }
     s->spk_active = 1;
@@ -627,6 +630,20 @@ static void *spk_thread(void *arg) {
     return NULL;
 }
 
+/* Keep prompts/tones at most ~120 ms ahead of real time. AO_SendFrame accepts
+   far more than its queue depth, and anything buffered before a call starts
+   would delay the call audio by the same amount. */
+typedef struct { long long t0; long long sent; } pace_t;
+static void pace_wait(pace_t *p, int n) {
+    if (!p->t0) p->t0 = now_ms();
+    for (;;) {
+        long long ahead = p->sent - (now_ms() - p->t0) * g_dev_rate / 1000;
+        if (ahead <= g_dev_rate * 120 / 1000) break;
+        usleep(5000);
+    }
+    p->sent += n;
+}
+
 /* ---- Prompt playback (idle only): "play /path.wav" on the control FIFO ---- */
 static volatile int g_play_busy, g_play_abort;
 
@@ -671,6 +688,7 @@ static void *play_thread(void *arg) {
     printf("[PLAY] %s (%d Hz, %ld bytes)\n", path, rate, data_len);
 
     int n;
+    pace_t pc = { 0, 0 };
     while (data_len > 0 && !g_play_abort && !s->in_call && !s->calling &&
            (n = fread(in, 2, in_n, f)) > 0) {
         data_len -= n * 2;
@@ -690,6 +708,7 @@ static void *play_thread(void *arg) {
         fr.soundmode = 1;
         fr.virAddr = (uint32_t *)p;
         fr.len = pn * 2;
+        pace_wait(&pc, pn);
         AO_SendFrame(0, 0, &fr, IMP_BLOCK);
     }
     fclose(f);
@@ -704,6 +723,7 @@ static void *play_thread(void *arg) {
         fr.soundmode = 1;
         fr.virAddr = (uint32_t *)outb;
         fr.len = g_frm * 2;
+        pace_wait(&pc, g_frm);
         AO_SendFrame(0, 0, &fr, IMP_BLOCK);
     }
 out:
@@ -764,6 +784,7 @@ static void *tone_thread(void *arg) {
     long idx = 0;
     int on = g_tones[t].on_ms * rate / 1000, off = g_tones[t].off_ms * rate / 1000;
     int cycle = on + off, beeps = 0;
+    pace_t pc = { 0, 0 };
     printf("[TONE] %s\n", g_tones[t].name);
     while (!g_play_abort) {
         if (t == TONE_CALL_OUT) {
@@ -780,6 +801,7 @@ static void *tone_thread(void *arg) {
             }
             buf[i] = (int16_t)(v * g_tone_amp);
         }
+        pace_wait(&pc, frm);
         tone_send(buf, frm);
         if (idx >= (long)cycle * (beeps + 1)) {
             beeps++;
@@ -787,7 +809,10 @@ static void *tone_thread(void *arg) {
         }
     }
     memset(buf, 0, sizeof(buf));
-    for (int i = 0; i < g_ao_frmnum + 1 && !g_play_abort && !s->in_call; i++) tone_send(buf, frm);
+    for (int i = 0; i < g_ao_frmnum + 1 && !g_play_abort && !s->in_call; i++) {
+        pace_wait(&pc, frm);
+        tone_send(buf, frm);
+    }
     g_play_busy = 0;
     return NULL;
 }
