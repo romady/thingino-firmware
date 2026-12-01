@@ -1,0 +1,8 @@
+#!/bin/sh
+
+case "$1" in
+start)
+	devmem 0x10011128 32 0x00040000
+	devmem 0x10011114 32 0x00040000
+	;;
+esac
