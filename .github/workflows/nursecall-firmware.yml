@@ -106,8 +106,9 @@ jobs:
           [ -n "$bin" ] || exit 0
           img=$(dirname "$bin")
           ls -la "$img"
-          tgt="$img/../build/buildroot-fs/squashfs/target"
-          [ -d "$tgt" ] || tgt="$img/../target"
+          tgt=/tmp/rootfs-check
+          rm -rf "$tgt"
+          "$img/../host/bin/unsquashfs" -q -n -d "$tgt" "$img/rootfs.squashfs" >/dev/null 2>&1 || tgt="$img/../target"
           echo "inspecting $tgt"
           for f in usr/bin/sip_call usr/bin/aec3d usr/sbin/nc-btnscan usr/sbin/nursecall-run \
             etc/init.d/S95nursecall etc/init.d/S96nc-wifiwatch etc/init.d/S14nc-buttonpull etc/init.d/S97nc-io usr/sbin/nc-io usr/sbin/nc-mqtt usr/share/nursecall/emergency.wav usr/bin/mosquitto_pub usr/bin/mosquitto_sub etc/modules.d/gpio-userkeys etc/nursecall.conf var/www/index.html \
