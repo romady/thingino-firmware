@@ -22,6 +22,7 @@ define ROMTECH_NURSECALL_INSTALL_TARGET_CMDS
 	$(INSTALL) -D -m 0755 $(ROMTECH_NURSECALL_PKGDIR)/files/nursecall-run $(TARGET_DIR)/usr/sbin/nursecall-run
 	$(INSTALL) -D -m 0755 $(ROMTECH_NURSECALL_PKGDIR)/files/nc-wifiwatch $(TARGET_DIR)/usr/sbin/nc-wifiwatch
 	$(INSTALL) -D -m 0755 $(ROMTECH_NURSECALL_PKGDIR)/files/nc-button $(TARGET_DIR)/usr/sbin/nc-button
+	$(INSTALL) -D -m 0755 $(ROMTECH_NURSECALL_PKGDIR)/files/nc-btnscan $(TARGET_DIR)/usr/sbin/nc-btnscan
 	$(INSTALL) -D -m 0755 $(ROMTECH_NURSECALL_PKGDIR)/files/S95nursecall $(TARGET_DIR)/etc/init.d/S95nursecall
 	$(INSTALL) -D -m 0755 $(ROMTECH_NURSECALL_PKGDIR)/files/S96nc-wifiwatch $(TARGET_DIR)/etc/init.d/S96nc-wifiwatch
 endef

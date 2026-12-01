@@ -1,0 +1,67 @@
+#!/bin/sh
+# nc-btnscan: find which GPIO a button is wired to.
+# Reads the Ingenic GPIO PIN registers directly (read-only, no export,
+# no pin reconfiguration), so it is safe to run while Wi-Fi/audio work.
+# Usage: nc-btnscan [seconds_to_watch]   (default 60)
+
+BASE=0x10010000
+PORTS="0 1 2 3"
+WATCH=${1:-60}
+
+nap() { usleep 30000 2>/dev/null || sleep 1; }
+
+rd() { devmem $((BASE + $1 * 0x100)) 32; }
+
+name() {
+	p=$(( $1 / 32 )); b=$(( $1 % 32 ))
+	set -- A B C D
+	shift $p
+	echo "P$1$b"
+}
+
+for p in $PORTS; do eval "v$p=\$(rd $p)"; eval "m$p=0"; done
+
+echo "Kalibrasi 3 detik... JANGAN tekan tombol apa pun."
+i=0
+while [ $i -lt 60 ]; do
+	for p in $PORTS; do
+		eval "o=\$v$p; mk=\$m$p"
+		n=$(rd $p)
+		eval "m$p=\$(( mk | (o ^ n) ))"
+		eval "v$p=\$n"
+	done
+	nap; i=$((i + 1))
+done
+
+for p in $PORTS; do
+	eval "mk=\$m$p"
+	b=0
+	while [ $b -lt 32 ]; do
+		[ $(( (mk >> b) & 1 )) -eq 1 ] && echo "  abaikan GPIO $((p * 32 + b)) ($(name $((p * 32 + b)))) - berubah sendiri"
+		b=$((b + 1))
+	done
+done
+
+echo "Siap. Tekan/lepas tombol yang mau dites ($WATCH detik). Ctrl+C untuk berhenti."
+end=$(( $(date +%s) + WATCH ))
+while [ $(date +%s) -lt $end ]; do
+	for p in $PORTS; do
+		eval "o=\$v$p; mk=\$m$p"
+		n=$(rd $p)
+		d=$(( (o ^ n) & ~mk ))
+		if [ $d -ne 0 ]; then
+			b=0
+			while [ $b -lt 32 ]; do
+				if [ $(( (d >> b) & 1 )) -eq 1 ]; then
+					g=$((p * 32 + b))
+					if [ $(( (n >> b) & 1 )) -eq 1 ]; then s="1 (lepas/HIGH)"; else s="0 (tekan/LOW)"; fi
+					echo "$(date +%T)  GPIO $g ($(name $g)) -> $s"
+				fi
+				b=$((b + 1))
+			done
+		fi
+		eval "v$p=\$n"
+	done
+	nap
+done
+echo "Selesai."
