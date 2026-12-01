@@ -1,25 +1,74 @@
 #!/bin/sh
 # nc-btnscan: find which GPIO a button is wired to.
-# Reads the Ingenic GPIO PIN registers directly (read-only, no export,
-# no pin reconfiguration), so it is safe to run while Wi-Fi/audio work.
-# Usage: nc-btnscan [seconds_to_watch]   (default 60)
+# Reads the Ingenic GPIO PIN registers directly.
+# Usage: nc-btnscan [-p] [seconds_to_watch]   (default 60)
+#   -p  enable internal pull-ups on all GPIO inputs while scanning,
+#       restored on exit
 
 BASE=0x10010000
 PORTS="0 1 2 3"
+PULL=0
+[ "$1" = "-p" ] && PULL=1 && shift
 WATCH=${1:-60}
 
 nap() { usleep 30000 2>/dev/null || sleep 0.05 2>/dev/null || sleep 1; }
 
-rd() { devmem $((BASE + $1 * 0x1000)) 32; }
+reg() { echo $((BASE + $1 * 0x1000 + $2)); }
+rd() { devmem $(reg $1 0) 32; }
+rdr() { echo $(($(devmem $(reg $1 $2) 32) & 0xFFFFFFFF)); }
+wr() { devmem $(reg $1 $2) 32 $(printf '0x%08x' $(($3 & 0xFFFFFFFF))); }
 
 name() {
-	p=$(( $1 / 32 )); b=$(( $1 % 32 ))
+	p=$(($1 / 32))
+	b=$(($1 % 32))
 	set -- A B C D
 	shift $p
 	echo "P$1$b"
 }
 
-for p in $PORTS; do eval "v$p=\$(rd $p)"; eval "m$p=0"; done
+bits() {
+	b=0
+	while [ $b -lt 32 ]; do
+		[ $((($2 >> b) & 1)) -eq 1 ] && echo "$(($1 * 32 + b))"
+		b=$((b + 1))
+	done
+}
+
+restore() {
+	[ $PULL -eq 1 ] || return
+	for p in $PORTS; do
+		eval "set=\$ps$p; pu=\$pu$p; pd=\$pd$p"
+		[ "$set" -ne 0 ] || continue
+		wr $p 0x118 $((set & ~pu))
+		wr $p 0x124 $((set & pd))
+	done
+	echo "Pull-up dikembalikan."
+}
+
+if [ $PULL -eq 1 ]; then
+	for p in $PORTS; do
+		int=$(rdr $p 0x10)
+		msk=$(rdr $p 0x20)
+		pat1=$(rdr $p 0x30)
+		pu=$(rdr $p 0x110)
+		pd=$(rdr $p 0x120)
+		in=$((~int & msk & pat1 & 0xFFFFFFFF))
+		set=$((in & ~pu & 0xFFFFFFFF))
+		eval "pu$p=$pu; pd$p=$pd; ps$p=$set"
+		if [ $set -ne 0 ]; then
+			wr $p 0x128 $set
+			wr $p 0x114 $set
+			for g in $(bits $p $set); do echo "  pull-up ON: GPIO $g ($(name $g))"; done
+		fi
+	done
+	trap 'restore; exit' INT TERM
+	sleep 1
+fi
+
+for p in $PORTS; do
+	eval "v$p=\$(rd $p)"
+	eval "m$p=0"
+done
 
 echo "Kalibrasi 3 detik... JANGAN tekan tombol apa pun."
 end=$(($(date +%s) + 3))
@@ -35,33 +84,25 @@ done
 
 for p in $PORTS; do
 	eval "mk=\$m$p"
-	b=0
-	while [ $b -lt 32 ]; do
-		[ $(( (mk >> b) & 1 )) -eq 1 ] && echo "  abaikan GPIO $((p * 32 + b)) ($(name $((p * 32 + b)))) - berubah sendiri"
-		b=$((b + 1))
-	done
+	for g in $(bits $p $mk); do echo "  abaikan GPIO $g ($(name $g)) - berubah sendiri"; done
 done
 
 echo "Siap. Tekan/lepas tombol yang mau dites ($WATCH detik). Ctrl+C untuk berhenti."
-end=$(( $(date +%s) + WATCH ))
+end=$(($(date +%s) + WATCH))
 while [ $(date +%s) -lt $end ]; do
 	for p in $PORTS; do
 		eval "o=\$v$p; mk=\$m$p"
 		n=$(rd $p)
-		d=$(( (o ^ n) & ~mk ))
+		d=$(((o ^ n) & ~mk))
 		if [ $d -ne 0 ]; then
-			b=0
-			while [ $b -lt 32 ]; do
-				if [ $(( (d >> b) & 1 )) -eq 1 ]; then
-					g=$((p * 32 + b))
-					if [ $(( (n >> b) & 1 )) -eq 1 ]; then s="1 (lepas/HIGH)"; else s="0 (tekan/LOW)"; fi
-					echo "$(date +%T)  GPIO $g ($(name $g)) -> $s"
-				fi
-				b=$((b + 1))
+			for g in $(bits $p $d); do
+				if [ $(((n >> (g % 32)) & 1)) -eq 1 ]; then s="1 (HIGH)"; else s="0 (LOW)"; fi
+				echo "$(date +%T)  GPIO $g ($(name $g)) -> $s"
 			done
 		fi
 		eval "v$p=\$n"
 	done
 	nap
 done
+restore
 echo "Selesai."
