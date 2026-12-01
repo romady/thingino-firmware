@@ -65,7 +65,7 @@ static int g_duck_pct = 25;        /* -D: mic level while ducked, percent (0 = m
 static int g_spk_gain = 15;        /* -G: prudynt PLAY hardware gain (0-31) */
 static int g_limit = 12000;        /* -L: soft limit for incoming audio peak (0 = off) */
 static int g_verbose = 0;           /* -v: print audio levels every second */
-static int g_auto_answer_ms = 2000; /* -U: answer incoming calls after N ms (-1 = never) */
+static int g_auto_answer_ms = 1000; /* -U: answer incoming calls after N ms (-1 = never) */
 static volatile int g_in_peak = 0;  /* max incoming (web->spk) level, reset each second */
 
 static long long now_ms(void) {
