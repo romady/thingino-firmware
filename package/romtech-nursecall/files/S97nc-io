@@ -1,0 +1,32 @@
+#!/bin/sh
+
+. /etc/init.d/lib-log
+
+start() {
+	log -c 15 "Starting NurseCall MQTT and I/O"
+	start-stop-daemon -S -b -m -p /run/nc-mqtt.pid -x /bin/sh -- /usr/sbin/nc-mqtt run
+	start-stop-daemon -S -b -m -p /run/nc-io.pid -x /bin/sh -- /usr/sbin/nc-io
+}
+
+stop() {
+	log -c 15 "Stopping NurseCall MQTT and I/O"
+	start-stop-daemon -K -q -p /run/nc-io.pid 2>/dev/null
+	start-stop-daemon -K -q -p /run/nc-mqtt.pid 2>/dev/null
+	killall mosquitto_sub 2>/dev/null
+	rm -f /run/nc-io.pid /run/nc-mqtt.pid
+	echo 0 >/run/nc_mqtt
+}
+
+case "$1" in
+	start) start ;;
+	stop) stop ;;
+	restart)
+		stop
+		sleep 1
+		start
+		;;
+	*)
+		echo "Usage: $0 {start|stop|restart}" >&2
+		exit 1
+		;;
+esac

@@ -594,3 +594,105 @@ static void *spk_thread(void *arg) {
     printf("[SPK] Thread stopped\n");
     return NULL;
 }
+
+/* ---- Prompt playback (idle only): "play /path.wav" on the control FIFO ---- */
+static volatile int g_play_busy, g_play_abort;
+
+static void *play_thread(void *arg) {
+    char *path = (char *)arg;
+    sip_state_t *s = &g_state;
+    FILE *f = fopen(path, "rb");
+    if (!f) { printf("[PLAY] cannot open %s\n", path); goto out; }
+
+    unsigned char hdr[12], ck[8];
+    int rate = 8000, ch = 1, bits = 16;
+    long data_len = -1;
+    if (fread(hdr, 1, 12, f) != 12 || memcmp(hdr, "RIFF", 4) || memcmp(hdr + 8, "WAVE", 4)) {
+        printf("[PLAY] %s: not a WAV file\n", path); fclose(f); goto out;
+    }
+    while (fread(ck, 1, 8, f) == 8) {
+        long len = ck[4] | ck[5] << 8 | ck[6] << 16 | (long)ck[7] << 24;
+        if (!memcmp(ck, "fmt ", 4)) {
+            unsigned char fmt[16];
+            if (len < 16 || fread(fmt, 1, 16, f) != 16) break;
+            ch = fmt[2] | fmt[3] << 8;
+            rate = fmt[4] | fmt[5] << 8 | fmt[6] << 16 | fmt[7] << 24;
+            bits = fmt[14] | fmt[15] << 8;
+            fseek(f, len - 16 + (len & 1), SEEK_CUR);
+        } else if (!memcmp(ck, "data", 4)) {
+            data_len = len;
+            break;
+        } else {
+            fseek(f, len + (len & 1), SEEK_CUR);
+        }
+    }
+    if (data_len < 0 || bits != 16 || ch != 1 || rate < 8000 || rate > 48000) {
+        printf("[PLAY] %s: need 16-bit mono PCM WAV\n", path); fclose(f); goto out;
+    }
+
+    int err;
+    SpeexResamplerState *rs = rate != g_dev_rate ?
+        speex_resampler_init(1, rate, g_dev_rate, 5, &err) : NULL;
+    int16_t in[IMP_FRM_MAX], outb[IMP_FRM_MAX * 3];
+    int in_n = rate / 50;
+    if (in_n > IMP_FRM_MAX) in_n = IMP_FRM_MAX;
+    printf("[PLAY] %s (%d Hz, %ld bytes)\n", path, rate, data_len);
+
+    int n;
+    while (data_len > 0 && !g_play_abort && !s->in_call && !s->calling &&
+           (n = fread(in, 2, in_n, f)) > 0) {
+        data_len -= n * 2;
+        int pk = peak16(in, n);
+        if (g_limit > 0 && pk > g_limit)
+            for (int i = 0; i < n; i++) in[i] = (int16_t)((int)in[i] * g_limit / pk);
+        const int16_t *p = in;
+        int pn = n;
+        if (rs) {
+            spx_uint32_t il = n, ol = sizeof(outb) / 2;
+            speex_resampler_process_int(rs, 0, in, &il, outb, &ol);
+            p = outb; pn = ol;
+        }
+        imp_frame_t fr;
+        memset(&fr, 0, sizeof(fr));
+        fr.bitwidth = 16;
+        fr.soundmode = 1;
+        fr.virAddr = (uint32_t *)p;
+        fr.len = pn * 2;
+        AO_SendFrame(0, 0, &fr, IMP_BLOCK);
+    }
+    fclose(f);
+    if (rs) speex_resampler_destroy(rs);
+
+    /* AO starts/finishes playback only on a full buffer: flush with silence */
+    memset(outb, 0, sizeof(outb));
+    for (int i = 0; i < g_ao_frmnum + 1 && !g_play_abort && !s->in_call; i++) {
+        imp_frame_t fr;
+        memset(&fr, 0, sizeof(fr));
+        fr.bitwidth = 16;
+        fr.soundmode = 1;
+        fr.virAddr = (uint32_t *)outb;
+        fr.len = g_frm * 2;
+        AO_SendFrame(0, 0, &fr, IMP_BLOCK);
+    }
+out:
+    free(path);
+    g_play_busy = 0;
+    return NULL;
+}
+
+static void play_prompt(const char *path) {
+    if (g_state.in_call || g_state.calling) return;
+    if (g_play_busy) { printf("[PLAY] busy, skipping %s\n", path); return; }
+    char *p = strdup(path);
+    if (!p) return;
+    g_play_busy = 1;
+    g_play_abort = 0;
+    pthread_t t;
+    if (pthread_create(&t, NULL, play_thread, p) != 0) { free(p); g_play_busy = 0; return; }
+    pthread_detach(t);
+}
+
+static void play_stop(void) {
+    g_play_abort = 1;
+    for (int i = 0; i < 40 && g_play_busy; i++) usleep(5000);
+}

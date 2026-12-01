@@ -1,0 +1,84 @@
+#!/bin/sh
+# NurseCall MQTT link: subscribe RECEIVE, probe broker, publish button events.
+# Usage: nc-mqtt run | nc-mqtt pub <payload>
+
+CONF=/etc/nursecall.conf
+STATE=/run/nc_mqtt
+EVENT=/run/nc_event
+SND=/usr/share/nursecall
+CTL=/run/sip_call.ctl
+
+[ -f "$CONF" ] && . "$CONF"
+PORT=${MQTT_PORT:-11883}
+TOPIC_TX=${MQTT_TOPIC_TX:-TRANCEIVE}
+TOPIC_RX=${MQTT_TOPIC_RX:-RECEIVE}
+
+client_id() {
+	mac=$(cat /sys/class/net/wlan0/address 2>/dev/null | tr -d ':' | tr a-f A-F)
+	echo "NC-$(echo "$mac" | tail -c 7)"
+}
+
+play() {
+	[ -p "$CTL" ] && [ -f "$SND/$1" ] && timeout 2 sh -c "echo 'play $SND/$1' >$CTL"
+}
+
+handle() {
+	case "$1" in
+	"K${SIP_USER}_1")
+		echo darurat >$EVENT
+		play emergency.wav
+		;;
+	"I${SIP_USER}_1")
+		echo infus >$EVENT
+		play infus.wav
+		;;
+	"K${SIP_USER}_0")
+		echo none >$EVENT
+		play respond.wav
+		;;
+	esac
+}
+
+case "$1" in
+pub)
+	[ -n "$SIP_SERVER" ] || exit 1
+	mosquitto_pub -h "$SIP_SERVER" -p "$PORT" -i "$(client_id)-p" -q 0 -t "$TOPIC_TX" -m "$2"
+	exit $?
+	;;
+run) ;;
+*)
+	echo "usage: $0 run | pub <payload>" >&2
+	exit 1
+	;;
+esac
+
+echo 0 >$STATE
+[ -f $EVENT ] || echo none >$EVENT
+
+while [ -z "$SIP_SERVER" ] || [ -z "$SIP_USER" ]; do
+	sleep 10
+	[ -f "$CONF" ] && . "$CONF"
+done
+
+(
+	while :; do
+		if mosquitto_pub -h "$SIP_SERVER" -p "$PORT" -i "$(client_id)-k" -q 0 -t nc/ping -m "$SIP_USER" 2>/dev/null; then
+			echo 1 >$STATE
+		else
+			echo 0 >$STATE
+		fi
+		sleep 15
+	done
+) &
+probe=$!
+trap 'kill $probe $sub 2>/dev/null; echo 0 >$STATE; exit 0' INT TERM
+
+while :; do
+	mosquitto_sub -h "$SIP_SERVER" -p "$PORT" -i "$(client_id)" -k 30 -t "$TOPIC_RX" 2>/dev/null | while read -r msg; do
+		handle "$msg"
+	done &
+	sub=$!
+	wait $sub
+	echo 0 >$STATE
+	sleep 2
+done

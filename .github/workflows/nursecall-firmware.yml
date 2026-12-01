@@ -107,7 +107,7 @@ jobs:
           ls -la "$img"
           tgt="$img/../target"
           for f in usr/sbin/sip_call usr/bin/aec3d usr/sbin/aec3d usr/sbin/nc-btnscan usr/sbin/nursecall-run \
-            etc/init.d/S95nursecall etc/init.d/S96nc-wifiwatch etc/init.d/S14nc-buttonpull etc/modules.d/gpio-userkeys etc/nursecall.conf var/www/index.html \
+            etc/init.d/S95nursecall etc/init.d/S96nc-wifiwatch etc/init.d/S14nc-buttonpull etc/init.d/S97nc-io usr/sbin/nc-io usr/sbin/nc-mqtt usr/share/nursecall/emergency.wav usr/bin/mosquitto_pub usr/bin/mosquitto_sub etc/modules.d/gpio-userkeys etc/nursecall.conf var/www/index.html \
             var/www/x/nc.cgi var/www-portal/index.html usr/lib/libimp.so usr/lib/libaudioProcess.so; do
             ls -la "$tgt/$f" 2>/dev/null || echo "MISSING $f"
           done

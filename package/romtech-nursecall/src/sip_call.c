@@ -1128,6 +1128,9 @@ static void call_toggle(sip_state_t *s, int want) {   /* want: 1 call, 0 hangup,
         audio_close(s);
         write_state(s);
     } else if (want == 1 && !active) {
+#ifdef USE_IMP
+        play_stop();
+#endif
         printf("[BTN] Calling %s...\n", s->dial);
         s->calling = 1;
         sip_invite(s);
@@ -1143,13 +1146,20 @@ static void *ctl_thread(void *arg) {
     int fd = open(CTL_FIFO, O_RDWR);      /* RDWR: never sees EOF */
     if (fd < 0) { perror("[CTL] open"); return NULL; }
     FILE *f = fdopen(fd, "r");
-    char line[32];
+    char line[192];
     printf("[CTL] Listening on %s\n", CTL_FIFO);
     while (s->running && fgets(line, sizeof(line), f)) {
         if (!strncmp(line, "call", 4))        call_toggle(s, 1);
         else if (!strncmp(line, "hangup", 6)) call_toggle(s, 0);
         else if (!strncmp(line, "toggle", 6)) call_toggle(s, -1);
         else if (!strncmp(line, "quit", 4))   s->running = 0;
+#ifdef USE_IMP
+        else if (!strncmp(line, "play ", 5)) {
+            line[strcspn(line, "\r\n")] = 0;
+            play_prompt(line + 5);
+        }
+        else if (!strncmp(line, "stop", 4))   play_stop();
+#endif
     }
     fclose(f);
     return NULL;

@@ -25,6 +25,12 @@ define ROMTECH_NURSECALL_INSTALL_TARGET_CMDS
 	$(INSTALL) -D -m 0755 $(ROMTECH_NURSECALL_PKGDIR)/files/nc-btnscan $(TARGET_DIR)/usr/sbin/nc-btnscan
 	$(INSTALL) -D -m 0755 $(ROMTECH_NURSECALL_PKGDIR)/files/S14nc-buttonpull $(TARGET_DIR)/etc/init.d/S14nc-buttonpull
 	$(INSTALL) -D -m 0755 $(ROMTECH_NURSECALL_PKGDIR)/files/S95nursecall $(TARGET_DIR)/etc/init.d/S95nursecall
+	$(INSTALL) -D -m 0755 $(ROMTECH_NURSECALL_PKGDIR)/files/S97nc-io $(TARGET_DIR)/etc/init.d/S97nc-io
+	$(INSTALL) -D -m 0755 $(ROMTECH_NURSECALL_PKGDIR)/files/nc-io $(TARGET_DIR)/usr/sbin/nc-io
+	$(INSTALL) -D -m 0755 $(ROMTECH_NURSECALL_PKGDIR)/files/nc-mqtt $(TARGET_DIR)/usr/sbin/nc-mqtt
+	$(INSTALL) -D -m 0644 $(ROMTECH_NURSECALL_PKGDIR)/files/sounds/emergency.wav $(TARGET_DIR)/usr/share/nursecall/emergency.wav
+	$(INSTALL) -D -m 0644 $(ROMTECH_NURSECALL_PKGDIR)/files/sounds/infus.wav $(TARGET_DIR)/usr/share/nursecall/infus.wav
+	$(INSTALL) -D -m 0644 $(ROMTECH_NURSECALL_PKGDIR)/files/sounds/respond.wav $(TARGET_DIR)/usr/share/nursecall/respond.wav
 	$(INSTALL) -D -m 0755 $(ROMTECH_NURSECALL_PKGDIR)/files/S96nc-wifiwatch $(TARGET_DIR)/etc/init.d/S96nc-wifiwatch
 endef
 

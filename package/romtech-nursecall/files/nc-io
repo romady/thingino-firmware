@@ -1,0 +1,159 @@
+#!/bin/sh
+# NurseCall extra buttons and status LEDs (GPIO numbers from /etc/nursecall.conf).
+
+CONF=/etc/nursecall.conf
+G=/sys/class/gpio
+CTL=/run/sip_call.ctl
+DEBOUNCE_MS=500
+
+IN_DARURAT='' IN_INFUS='' IN_RESPON='' LED_RED='' LED_YELLOW='' LED_ACTIVE=1
+[ -f "$CONF" ] && . "$CONF"
+
+nap() { usleep 50000 2>/dev/null || sleep 0.05 2>/dev/null || sleep 1; }
+
+now_ms() {
+	read -r up _ </proc/uptime
+	cs=${up#*.}
+	cs=${cs#0}
+	ms=$(((${up%.*} * 100 + ${cs:-0}) * 10))
+}
+
+pullup() {
+	base=$((0x10010000 + ($1 / 32) * 0x1000))
+	m=$(printf '0x%08x' $((1 << ($1 % 32))))
+	devmem $((base + 0x128)) 32 "$m"
+	devmem $((base + 0x114)) 32 "$m"
+}
+
+gpio_in() {
+	[ -n "$1" ] || return
+	[ -d $G/gpio$1 ] || echo "$1" >$G/export
+	echo in >$G/gpio$1/direction
+	pullup "$1"
+}
+
+gpio_out() {
+	[ -n "$1" ] || return
+	[ -d $G/gpio$1 ] || echo "$1" >$G/export
+	echo out >$G/gpio$1/direction
+	echo $((1 - LED_ACTIVE)) >$G/gpio$1/value
+}
+
+for p in $IN_DARURAT $IN_INFUS $IN_RESPON; do gpio_in "$p"; done
+for p in $LED_RED $LED_YELLOW; do gpio_out "$p"; done
+
+if [ -z "$IN_DARURAT$IN_INFUS$IN_RESPON$LED_RED$LED_YELLOW" ]; then
+	logger -t nc-io "no extra buttons/LEDs configured"
+	exec sleep 2147483647
+fi
+
+cur_r=x
+cur_y=x
+led() {
+	if [ -n "$LED_RED" ] && [ "$1" != "$cur_r" ]; then
+		[ "$LED_ACTIVE" = 1 ] && echo "$1" >$G/gpio$LED_RED/value || echo $((1 - $1)) >$G/gpio$LED_RED/value
+		cur_r=$1
+	fi
+	if [ -n "$LED_YELLOW" ] && [ "$2" != "$cur_y" ]; then
+		[ "$LED_ACTIVE" = 1 ] && echo "$2" >$G/gpio$LED_YELLOW/value || echo $((1 - $2)) >$G/gpio$LED_YELLOW/value
+		cur_y=$2
+	fi
+}
+
+registered=0
+call=idle
+mqtt=0
+event=none
+wifi=down
+portal=0
+refresh() {
+	registered=0
+	call=idle
+	if [ -f /run/sip_call.state ]; then
+		while IFS='=' read -r k v; do
+			case "$k" in
+			registered) registered=$v ;;
+			call) call=$v ;;
+			esac
+		done </run/sip_call.state
+	fi
+	mqtt=0
+	[ -f /run/nc_mqtt ] && read -r mqtt </run/nc_mqtt
+	event=none
+	[ -f /run/nc_event ] && read -r event </run/nc_event
+	wifi=down
+	[ -f /sys/class/net/wlan0/operstate ] && read -r wifi </sys/class/net/wlan0/operstate
+	portal=0
+	[ -f /run/portal_mode ] && portal=1
+}
+
+act() {
+	case "$1" in
+	darurat | infus)
+		[ "$registered" = 1 ] && [ "$mqtt" = 1 ] && [ "$call" = idle ] || return
+		[ "$1" = darurat ] && c=K || c=I
+		logger -t nc-io "$1 -> ${c}${SIP_USER}_1"
+		nc-mqtt pub "${c}${SIP_USER}_1" &
+		;;
+	respon)
+		if [ "$call" = active ] || [ "$call" = calling ]; then
+			logger -t nc-io "respon -> hangup"
+			timeout 2 sh -c "echo hangup >$CTL"
+		elif [ "$mqtt" = 1 ]; then
+			logger -t nc-io "respon -> K${SIP_USER}_0"
+			nc-mqtt pub "K${SIP_USER}_0" &
+		fi
+		;;
+	esac
+}
+
+prev_d=1
+prev_i=1
+prev_r=1
+last_act=0
+last_refresh=0
+while :; do
+	now_ms
+	if [ $((ms - last_refresh)) -ge 500 ]; then
+		refresh
+		last_refresh=$ms
+	fi
+
+	d=1 i=1 r=1
+	[ -n "$IN_DARURAT" ] && read -r d <$G/gpio$IN_DARURAT/value
+	[ -n "$IN_INFUS" ] && read -r i <$G/gpio$IN_INFUS/value
+	[ -n "$IN_RESPON" ] && read -r r <$G/gpio$IN_RESPON/value
+	if [ $((ms - last_act)) -ge $DEBOUNCE_MS ]; then
+		if [ "$prev_d" = 1 ] && [ "$d" = 0 ]; then
+			act darurat
+			last_act=$ms
+		elif [ "$prev_i" = 1 ] && [ "$i" = 0 ]; then
+			act infus
+			last_act=$ms
+		elif [ "$prev_r" = 1 ] && [ "$r" = 0 ]; then
+			act respon
+			last_act=$ms
+		fi
+	fi
+	prev_d=$d
+	prev_i=$i
+	prev_r=$r
+
+	if [ "$portal" = 1 ]; then
+		[ $(((ms / 300) % 2)) = 0 ] && led 1 0 || led 0 1
+	elif [ "$call" = active ] || [ "$call" = calling ]; then
+		[ $((ms % 1400)) -lt 800 ] && led 0 1 || led 0 0
+	elif [ "$wifi" != up ]; then
+		t=$((ms % 2100))
+		{ [ $t -lt 200 ] || { [ $t -ge 400 ] && [ $t -lt 600 ]; }; } && led 1 0 || led 0 0
+	elif [ "$registered" != 1 ] || [ "$mqtt" != 1 ]; then
+		[ $((ms % 1000)) -lt 500 ] && led 1 0 || led 0 0
+	elif [ "$event" = darurat ]; then
+		led 1 0
+	elif [ "$event" = infus ]; then
+		led 0 1
+	else
+		[ $((ms % 5400)) -lt 400 ] && led 0 1 || led 0 0
+	fi
+	nap
+done

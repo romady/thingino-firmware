@@ -59,6 +59,7 @@ quote() {
 load_conf() {
 	SIP_SERVER='' SIP_USER='' SIP_PASS='' SIP_DIAL='' CODEC='g722'
 	SPK_GAIN=28 SPK_VOL=60 MIC_VOL=70 MIC_GAIN=25 AEC_MODE=2 NS_LEVEL=1
+	MQTT_PORT=11883 IN_DARURAT='' IN_INFUS='' IN_RESPON='' LED_RED='' LED_YELLOW='' LED_ACTIVE=1
 	# shellcheck source=/dev/null
 	[ -r "$CONF" ] && . "$CONF"
 }
@@ -66,7 +67,8 @@ load_conf() {
 save_conf() {
 	tmp="$CONF.tmp"
 	{
-		for k in SIP_SERVER SIP_USER SIP_PASS SIP_DIAL CODEC SPK_GAIN SPK_VOL MIC_VOL MIC_GAIN AEC_MODE NS_LEVEL; do
+		for k in SIP_SERVER SIP_USER SIP_PASS SIP_DIAL CODEC SPK_GAIN SPK_VOL MIC_VOL MIC_GAIN AEC_MODE NS_LEVEL \
+			MQTT_PORT IN_DARURAT IN_INFUS IN_RESPON LED_RED LED_YELLOW LED_ACTIVE; do
 			eval "v=\$$k"
 			printf '%s=%s\n' "$k" "$(quote "$v")"
 		done
@@ -74,7 +76,7 @@ save_conf() {
 }
 
 restart_service() {
-	(/etc/init.d/S95nursecall restart >/dev/null 2>&1 &)
+	(/etc/init.d/S95nursecall restart >/dev/null 2>&1 && /etc/init.d/S97nc-io restart >/dev/null 2>&1 &)
 }
 
 status() {
