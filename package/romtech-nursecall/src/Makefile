@@ -25,10 +25,10 @@ SPEEX_OBJ := $(SPEEX_SRC:.c=.o)
 WRTC_OBJ := $(WRTC_SRC:.c=.o)
 G722_OBJ := $(G722_SRC:.c=.o)
 
-$(SPEEX_OBJ): CPPFLAGS += -DHAVE_CONFIG_H -I$(SPEEX) -I$(TP)/speexdsp/include
-$(WRTC_OBJ): CPPFLAGS += -DWEBRTC_POSIX -DNDEBUG -I$(TP)/webrtc
-$(WRTC_OBJ): CFLAGS += -std=gnu99
-$(G722_OBJ): CPPFLAGS += -I$(TP)/libg722
+$(SPEEX_OBJ): override CPPFLAGS += -DHAVE_CONFIG_H -I$(SPEEX) -I$(TP)/speexdsp/include
+$(WRTC_OBJ): override CPPFLAGS += -DWEBRTC_POSIX -DNDEBUG -I$(TP)/webrtc
+$(WRTC_OBJ): override CFLAGS += -std=gnu99
+$(G722_OBJ): override CPPFLAGS += -I$(TP)/libg722
 
 sip_call: sip_call.c audio_imp.c $(SPEEX_OBJ) $(WRTC_OBJ) $(G722_OBJ)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -DUSE_IMP -I$(TP)/speexdsp/include -I$(TP)/libg722 \
