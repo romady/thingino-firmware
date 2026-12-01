@@ -1,0 +1,107 @@
+name: nursecall-firmware
+
+on:
+  push:
+    branches: [nursecall]
+  workflow_dispatch:
+    inputs:
+      camera:
+        description: 'Camera profile'
+        required: false
+        default: 'romtech_nursecall_t23n_sc2336_atbm6012bx'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nursecall-firmware-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[build]')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    defaults:
+      run:
+        shell: bash
+    container:
+      image: debian:trixie
+    env:
+      CAMERA: ${{ github.event.inputs.camera || 'romtech_nursecall_t23n_sc2336_atbm6012bx' }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Install build dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends --no-install-suggests \
+            build-essential bc cmake cpio curl ca-certificates file git gh make gawk jq \
+            p7zip-full procps rsync tzdata u-boot-tools unzip wget python3
+
+      - name: Configure git workspace
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          submodules: 'true'
+          fetch-depth: '1'
+
+      - name: Prepare cache directories
+        run: |
+          mkdir -p ~/.ccache ~/dl
+          echo "WEEK_NUMBER=$(date +%U)" >> "$GITHUB_ENV"
+          echo "CURRENT_YEAR=$(date +%Y)" >> "$GITHUB_ENV"
+
+      - name: Restore ccache
+        uses: actions/cache@v4
+        with:
+          path: ~/.ccache
+          key: ${{ runner.os }}-ccache-${{ env.CAMERA }}-${{ env.CURRENT_YEAR }}-week-${{ env.WEEK_NUMBER }}
+          restore-keys: |
+            ${{ runner.os }}-ccache-${{ env.CAMERA }}-
+
+      - name: Fetch upstream buildroot download cache
+        continue-on-error: true
+        run: |
+          UPSTREAM=themactep/thingino-firmware
+          TAG=$(gh release list --repo "$UPSTREAM" --json name,tagName \
+            | jq -r '.[] | select(.name=="buildroot-dl-cache") | .tagName' | sort -r | head -1)
+          if [ -z "$TAG" ]; then
+            echo "No upstream dl cache release found, sources will be downloaded"
+            exit 0
+          fi
+          mkdir -p /tmp/dl-cache
+          gh release download "$TAG" --repo "$UPSTREAM" --pattern "buildroot-dl-cache*" --dir /tmp/dl-cache
+          cd ~
+          if ls /tmp/dl-cache/buildroot-dl-cache.zip.* >/dev/null 2>&1; then
+            7z x /tmp/dl-cache/buildroot-dl-cache.zip.001 -y >/dev/null
+          else
+            7z x /tmp/dl-cache/buildroot-dl-cache.zip -y >/dev/null
+          fi
+          if [ -d ~/dl/dl ]; then mv ~/dl/dl/* ~/dl/ && rm -rf ~/dl/dl; fi
+          rm -rf /tmp/dl-cache
+          echo "dl cache files: $(find ~/dl -type f | wc -l)"
+
+      - name: Build firmware
+        run: |
+          BOARD="$CAMERA" make fast WORKFLOW=1 2>&1 | tee ~/build.log
+          exit "${PIPESTATUS[0]}"
+
+      - name: Collect firmware
+        if: always()
+        run: |
+          mkdir -p ~/artifacts
+          find ~/output "$GITHUB_WORKSPACE/output" -path '*images*' \
+            \( -name "thingino-${CAMERA}*.bin" -o -name "thingino-${CAMERA}*.sha256sum" \) \
+            -exec cp -v {} ~/artifacts/ \; 2>/dev/null || true
+          tail -200 ~/build.log > ~/artifacts/build-tail.log 2>/dev/null || true
+          ls -la ~/artifacts
+
+      - name: Upload firmware
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: firmware-${{ env.CAMERA }}
+          path: ~/artifacts/
+          if-no-files-found: warn
