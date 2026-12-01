@@ -84,8 +84,6 @@ button.red{background:var(--r)}
 
 <section>
 <h2>Sistem</h2>
-<label>Password admin baru (untuk SSH)</label><input id="newpw" type="password">
-<button class="alt" onclick="setPw()">Ganti Password</button>
 <button class="red" onclick="reboot()">Restart Perangkat</button>
 </section>
 </main>
@@ -104,7 +102,6 @@ function save(kind){var d={a:kind};
 post(d).then(function(j){done(j);if(j.ok)$('SIP_PASS').value=''})}
 function saveWifi(){if(!confirm('Simpan Wi-Fi dan restart perangkat?'))return;
 post({a:'wifi',ssid:$('ssid').value,pass:$('wpass').value}).then(function(j){done(j,'Tersimpan, perangkat restart...')})}
-function setPw(){post({a:'password',auth:auth(),new:$('newpw').value}).then(function(j){if(j.ok){pw=$('newpw').value;$('newpw').value=''}done(j,'Password diganti')})}
 function reboot(){if(confirm('Restart perangkat?'))post({a:'reboot'}).then(function(j){done(j,'Perangkat restart...')})}
 SL.forEach(function(k){$(k).oninput=function(){$('v'+k).textContent=this.value}});
 function refresh(){fetch('/x/nc.cgi').then(function(r){return r.json()}).then(function(s){

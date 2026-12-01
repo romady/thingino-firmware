@@ -52,3 +52,11 @@ if [ -f "$BTN" ]; then
 fi
 
 [ -f "$TARGET/etc/nursecall.conf" ] || install -m 0600 "$FILES/nursecall.conf" "$TARGET/etc/nursecall.conf"
+
+# Fixed root password (r00t) and no forced change on first login
+ROOT_HASH='$6$nursecal$nSQKcFXmuJFkRufTPLdtmAJMT0oWbOe13OmW2Qc3BohkE8JjYHYmaW7yAaV1ys/x5xDnGhsXdtYDVBjYhrFZN.'
+if [ -f "$TARGET/etc/shadow" ]; then
+	sed -i "s|^root:[^:]*:|root:$ROOT_HASH:|" "$TARGET/etc/shadow"
+	grep -q "^root:$ROOT_HASH:" "$TARGET/etc/shadow" || { echo "rootfs-fixup: root password not set" >&2; exit 1; }
+fi
+rm -f "$TARGET/etc/profile.d/chpasswd"
