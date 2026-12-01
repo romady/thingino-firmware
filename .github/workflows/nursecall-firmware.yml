@@ -98,6 +98,23 @@ jobs:
           tail -200 ~/build.log > ~/artifacts/build-tail.log 2>/dev/null || true
           ls -la ~/artifacts
 
+      - name: Inspect image
+        if: always()
+        run: |
+          img=$(find ~/output "$GITHUB_WORKSPACE/output" -path '*images*' -type d 2>/dev/null | head -1)
+          [ -n "$img" ] || exit 0
+          ls -la "$img"
+          tgt="$img/../target"
+          for f in usr/sbin/sip_call usr/bin/aec3d usr/sbin/aec3d usr/sbin/nc-btnscan usr/sbin/nursecall-run \
+            etc/init.d/S95nursecall etc/init.d/S96nc-wifiwatch etc/nursecall.conf var/www/index.html \
+            var/www/x/nc.cgi var/www-portal/index.html usr/lib/libimp.so usr/lib/libaudioProcess.so; do
+            ls -la "$tgt/$f" 2>/dev/null || echo "MISSING $f"
+          done
+          du -sh "$tgt" "$tgt/usr/lib" "$tgt/usr/bin" "$tgt/usr/sbin" "$tgt/lib/modules" 2>/dev/null
+          find "$tgt/lib/modules" -name '*.ko' | sed 's|.*/||' | sort | tr '\n' ' '; echo
+          grep -v '^#' "$tgt/etc/thingino-button.conf" | grep . || true
+          grep -n -i -E 'nc_force|NurseCall|psk' "$tgt/etc/init.d/S38wpa_supplicant" | head -20 || true
+
       - name: Upload firmware
         if: always()
         uses: actions/upload-artifact@v4
