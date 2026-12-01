@@ -49,7 +49,7 @@ quote() {
 }
 
 load_conf() {
-	SIP_SERVER='' SIP_USER='' SIP_PASS='' SIP_DIAL='' CODEC='g722'
+	SIP_SERVER='' SIP_USER='' SIP_PASS='' SIP_DIAL='' CODEC='g722' WIFI_SSID='' WIFI_PASS=''
 	SPK_GAIN=31 SPK_VOL=60 MIC_VOL=70 MIC_GAIN=25 AEC_MODE=2 NS_LEVEL=1
 	MQTT_PORT=11883 KEY_ACTION=call IN_CALL='' IN_DARURAT='' IN_INFUS='' IN_RESPON='' LED_RED='' LED_YELLOW='' LED_ACTIVE=1
 	# shellcheck source=/dev/null
@@ -60,7 +60,7 @@ save_conf() {
 	tmp="$CONF.tmp"
 	{
 		for k in SIP_SERVER SIP_USER SIP_PASS SIP_DIAL CODEC SPK_GAIN SPK_VOL MIC_VOL MIC_GAIN AEC_MODE NS_LEVEL \
-			MQTT_PORT KEY_ACTION IN_CALL IN_DARURAT IN_INFUS IN_RESPON LED_RED LED_YELLOW LED_ACTIVE; do
+			MQTT_PORT KEY_ACTION IN_CALL IN_DARURAT IN_INFUS IN_RESPON LED_RED LED_YELLOW LED_ACTIVE WIFI_SSID WIFI_PASS; do
 			eval "v=\$$k"
 			printf '%s=%s\n' "$k" "$(quote "$v")"
 		done
@@ -71,29 +71,36 @@ restart_service() {
 	(/etc/init.d/S95nursecall restart >/dev/null 2>&1 && /etc/init.d/S97nc-io restart >/dev/null 2>&1 &)
 }
 
+saved_ssid() {
+	sed -n 's/^[[:space:]]*ssid="\(.*\)"$/\1/p' /etc/wpa_supplicant.conf 2>/dev/null | head -n 1
+}
+
 status() {
 	load_conf
 	ip4="$(ip -4 addr show wlan0 2>/dev/null | sed -n 's/.*inet \([0-9.]*\).*/\1/p' | head -n 1)"
-	ssid="$(wpa_cli -i wlan0 status 2>/dev/null | sed -n 's/^ssid=//p' | head -n 1)"
-	rssi="$(wpa_cli -i wlan0 signal_poll 2>/dev/null | sed -n 's/^RSSI=//p')"
 	mode=client
 	[ -f /run/portal_mode ] && mode=setup
-	saved="$(sed -n 's/^[[:space:]]*ssid="\(.*\)"$/\1/p' /etc/wpa_supplicant.conf 2>/dev/null | head -n 1)"
-	mqtt=0
-	[ -r /run/nc_mqtt ] && read -r mqtt </run/nc_mqtt
-	ver="$(sed -n 's/^IMAGE_ID=//p; s/^BUILD_ID=//p' /etc/os-release 2>/dev/null | tr '\n' ' ' | tr -d '"')"
+	saved="$(saved_ssid)"
+	[ -n "$saved" ] || saved="$WIFI_SSID"
+	pass=""
+	[ "$saved" = "$WIFI_SSID" ] && pass="$WIFI_PASS"
+	. /etc/os-release 2>/dev/null
+	soc="$(soc -m 2>/dev/null)"
+	cpu="$(sed -n 's/^cpu model[[:space:]]*:[[:space:]]*//p' /proc/cpuinfo | head -n 1)"
+	mhz="$(sed -n 's/^BogoMIPS[[:space:]]*:[[:space:]]*//p' /proc/cpuinfo | head -n 1)"
+	load="$(cut -d' ' -f1 /proc/loadavg)"
+	memt="$(awk '/^MemTotal/{print int($2/1024)}' /proc/meminfo)"
+	mema="$(awk '/^MemAvailable/{print int($2/1024)}' /proc/meminfo)"
+	mac="$(cat /sys/class/net/wlan0/address 2>/dev/null)"
 	up="$(cut -d. -f1 /proc/uptime)"
 	reply "{\"ok\":true,
-\"registered\":$(json_str "$(state_get registered)"),
-\"call\":$(json_str "$(state_get call)"),
-\"codec\":$(json_str "$(state_get codec)"),
-\"mqtt\":$(json_str "$mqtt"),
-\"wifi\":{\"mode\":$(json_str "$mode"),\"ssid\":$(json_str "$ssid"),\"saved\":$(json_str "$saved"),\"ip\":$(json_str "$ip4"),\"rssi\":$(json_str "$rssi")},
-\"hostname\":$(json_str "$(hostname)"),\"version\":$(json_str "$ver"),\"uptime\":$(json_str "$up"),
-\"cfg\":{\"SIP_SERVER\":$(json_str "$SIP_SERVER"),\"SIP_USER\":$(json_str "$SIP_USER"),\"SIP_DIAL\":$(json_str "$SIP_DIAL"),
+\"wifi\":{\"mode\":$(json_str "$mode"),\"saved\":$(json_str "$saved"),\"pass\":$(json_str "$pass"),\"ip\":$(json_str "$ip4"),\"mac\":$(json_str "$mac")},
+\"sys\":{\"hostname\":$(json_str "$(hostname)"),\"version\":$(json_str "$IMAGE_ID"),\"build\":$(json_str "$BUILD_ID"),\"time\":$(json_str "$BUILD_TIME"),
+\"soc\":$(json_str "$soc"),\"cpu\":$(json_str "$cpu"),\"bogomips\":$(json_str "$mhz"),\"load\":$(json_str "$load"),\"mem_total\":$(json_str "$memt"),\"mem_avail\":$(json_str "$mema"),\"uptime\":$(json_str "$up")},
+\"cfg\":{\"SIP_SERVER\":$(json_str "$SIP_SERVER"),\"SIP_USER\":$(json_str "$SIP_USER"),
 \"CODEC\":$(json_str "$CODEC"),\"SPK_GAIN\":$(json_str "$SPK_GAIN"),\"SPK_VOL\":$(json_str "$SPK_VOL"),
 \"MIC_VOL\":$(json_str "$MIC_VOL"),\"MIC_GAIN\":$(json_str "$MIC_GAIN"),\"AEC_MODE\":$(json_str "$AEC_MODE"),
-\"NS_LEVEL\":$(json_str "$NS_LEVEL"),\"HAS_PASS\":$(json_str "$([ -n "$SIP_PASS" ] && echo 1)")}}"
+\"NS_LEVEL\":$(json_str "$NS_LEVEL")}}"
 }
 
 if [ "$REQUEST_METHOD" != "POST" ]; then
@@ -140,7 +147,12 @@ case "$action" in
 		srv="$(form_get server)"
 		room="$(form_get room)"
 		[ -n "$ssid" ] || fail "Pilih atau ketik nama jaringan"
-		[ "${#pass}" -ge 8 ] || fail "Password Wi-Fi minimal 8 karakter"
+		keep=0
+		if [ -z "$pass" ] && [ "$ssid" = "$(saved_ssid)" ] && grep -q 'psk=' /etc/wpa_supplicant.conf 2>/dev/null; then
+			keep=1
+		else
+			[ "${#pass}" -ge 8 ] || fail "Password Wi-Fi minimal 8 karakter"
+		fi
 		printf '%s' "$srv" | grep -qE '^[A-Za-z0-9.-]{1,64}$' || fail "IP server tidak valid"
 		printf '%s' "$room" | grep -qE '^[0-9]{1,6}$' || fail "ID kamar harus angka"
 		load_conf
@@ -148,8 +160,12 @@ case "$action" in
 		SIP_USER="$room"
 		SIP_PASS="$room"
 		SIP_DIAL=100
+		if [ "$keep" = 0 ]; then
+			wlan configure "$ssid" "$pass" >/dev/null 2>&1 || fail "Gagal menyimpan Wi-Fi"
+			WIFI_SSID="$ssid"
+			WIFI_PASS="$pass"
+		fi
 		save_conf
-		wlan configure "$ssid" "$pass" >/dev/null 2>&1 || fail "Gagal menyimpan Wi-Fi"
 		(sleep 2 && reboot) >/dev/null 2>&1 &
 		reply '{"ok":true,"reboot":true}'
 		;;
