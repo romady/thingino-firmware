@@ -1146,10 +1146,20 @@ static void write_state(sip_state_t *s) {
     rename(STATE_FILE ".tmp", STATE_FILE);
 }
 
+/* Drop RTP that arrived before the call was up (early media while ringing),
+   otherwise the speaker plays that backlog and stays delayed for the whole call. */
+static void rtp_drain(sip_state_t *s) {
+    char junk[1500];
+    int n = 0;
+    while (recv(s->rtp_fd, junk, sizeof(junk), MSG_DONTWAIT) > 0) n++;
+    if (n) printf("[RTP] Dropped %d queued packets before call start\n", n);
+}
+
 static void start_audio(sip_state_t *s) {
 #ifdef USE_IMP
     play_stop();
 #endif
+    rtp_drain(s);
     if (audio_open(s) == 0) {
         pthread_t mic_tid, spk_tid;
         pthread_create(&mic_tid, NULL, mic_thread, s);
