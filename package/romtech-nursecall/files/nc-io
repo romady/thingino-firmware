@@ -6,7 +6,7 @@ G=/sys/class/gpio
 CTL=/run/sip_call.ctl
 DEBOUNCE_MS=500
 
-IN_DARURAT='' IN_INFUS='' IN_RESPON='' LED_RED='' LED_YELLOW='' LED_ACTIVE=1
+IN_CALL='' IN_DARURAT='' IN_INFUS='' IN_RESPON='' LED_RED='' LED_YELLOW='' LED_ACTIVE=1
 [ -f "$CONF" ] && . "$CONF"
 
 nap() { usleep 50000 2>/dev/null || sleep 0.05 2>/dev/null || sleep 1; }
@@ -39,10 +39,10 @@ gpio_out() {
 	echo $((1 - LED_ACTIVE)) >$G/gpio$1/value
 }
 
-for p in $IN_DARURAT $IN_INFUS $IN_RESPON; do gpio_in "$p"; done
+for p in $IN_CALL $IN_DARURAT $IN_INFUS $IN_RESPON; do gpio_in "$p"; done
 for p in $LED_RED $LED_YELLOW; do gpio_out "$p"; done
 
-if [ -z "$IN_DARURAT$IN_INFUS$IN_RESPON$LED_RED$LED_YELLOW" ]; then
+if [ -z "$IN_CALL$IN_DARURAT$IN_INFUS$IN_RESPON$LED_RED$LED_YELLOW" ]; then
 	logger -t nc-io "no extra buttons/LEDs configured"
 	exec sleep 2147483647
 fi
@@ -88,25 +88,10 @@ refresh() {
 }
 
 act() {
-	case "$1" in
-	darurat | infus)
-		[ "$registered" = 1 ] && [ "$mqtt" = 1 ] && [ "$call" = idle ] || return
-		[ "$1" = darurat ] && c=K || c=I
-		logger -t nc-io "$1 -> ${c}${SIP_USER}_1"
-		nc-mqtt pub "${c}${SIP_USER}_1" &
-		;;
-	respon)
-		if [ "$call" = active ] || [ "$call" = calling ] || [ "$call" = ringing ]; then
-			logger -t nc-io "respon -> hangup"
-			timeout 2 sh -c "echo hangup >$CTL"
-		elif [ "$mqtt" = 1 ]; then
-			logger -t nc-io "respon -> K${SIP_USER}_0"
-			nc-mqtt pub "K${SIP_USER}_0" &
-		fi
-		;;
-	esac
+	nc-button "$1" &
 }
 
+prev_c=1
 prev_d=1
 prev_i=1
 prev_r=1
@@ -119,12 +104,16 @@ while :; do
 		last_refresh=$ms
 	fi
 
-	d=1 i=1 r=1
+	c=1 d=1 i=1 r=1
+	[ -n "$IN_CALL" ] && read -r c <$G/gpio$IN_CALL/value
 	[ -n "$IN_DARURAT" ] && read -r d <$G/gpio$IN_DARURAT/value
 	[ -n "$IN_INFUS" ] && read -r i <$G/gpio$IN_INFUS/value
 	[ -n "$IN_RESPON" ] && read -r r <$G/gpio$IN_RESPON/value
 	if [ $((ms - last_act)) -ge $DEBOUNCE_MS ]; then
-		if [ "$prev_d" = 1 ] && [ "$d" = 0 ]; then
+		if [ "$prev_c" = 1 ] && [ "$c" = 0 ]; then
+			act call
+			last_act=$ms
+		elif [ "$prev_d" = 1 ] && [ "$d" = 0 ]; then
 			act darurat
 			last_act=$ms
 		elif [ "$prev_i" = 1 ] && [ "$i" = 0 ]; then
@@ -135,6 +124,7 @@ while :; do
 			last_act=$ms
 		fi
 	fi
+	prev_c=$c
 	prev_d=$d
 	prev_i=$i
 	prev_r=$r

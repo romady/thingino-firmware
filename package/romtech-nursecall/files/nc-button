@@ -1,3 +1,58 @@
 #!/bin/sh
-[ -p /run/sip_call.ctl ] || exit 0
-timeout 2 sh -c "echo ${1:-toggle} >/run/sip_call.ctl"
+# NurseCall button actions: call | toggle | hangup | answer | respon | darurat | infus | key
+# "key" runs KEY_ACTION from /etc/nursecall.conf (the board's own button).
+
+CONF=/etc/nursecall.conf
+CTL=/run/sip_call.ctl
+KEY_ACTION=call
+SIP_USER=''
+[ -f "$CONF" ] && . "$CONF"
+
+ctl() {
+	[ -p "$CTL" ] && timeout 2 sh -c "echo $1 >$CTL"
+}
+
+a=${1:-toggle}
+[ "$a" = key ] && a=$KEY_ACTION
+
+registered=0
+call=idle
+if [ -f /run/sip_call.state ]; then
+	while IFS='=' read -r k v; do
+		case "$k" in
+		registered) registered=$v ;;
+		call) call=$v ;;
+		esac
+	done </run/sip_call.state
+fi
+mqtt=0
+[ -f /run/nc_mqtt ] && read -r mqtt </run/nc_mqtt
+
+case "$a" in
+call | toggle)
+	logger -t nc-button "call -> toggle"
+	ctl toggle
+	;;
+hangup | answer)
+	ctl "$a"
+	;;
+respon)
+	if [ "$call" = active ] || [ "$call" = calling ] || [ "$call" = ringing ]; then
+		logger -t nc-button "respon -> hangup"
+		ctl hangup
+	elif [ "$mqtt" = 1 ]; then
+		logger -t nc-button "respon -> K${SIP_USER}_0"
+		nc-mqtt pub "K${SIP_USER}_0"
+	fi
+	;;
+darurat | infus)
+	[ "$registered" = 1 ] && [ "$mqtt" = 1 ] && [ "$call" = idle ] || exit 0
+	[ "$a" = darurat ] && c=K || c=I
+	logger -t nc-button "$a -> ${c}${SIP_USER}_1"
+	nc-mqtt pub "${c}${SIP_USER}_1"
+	;;
+*)
+	echo "usage: $0 call|toggle|hangup|answer|respon|darurat|infus|key" >&2
+	exit 1
+	;;
+esac
